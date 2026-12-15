@@ -1,0 +1,28 @@
+{
+	"cortex-gpon": {
+		"description": "Read the receive-only GPON status (optics, PON PHY, GPON MAC monitor)",
+		"read": {
+			"ubus": {
+				"cortex.gpon": [ "status" ]
+			}
+		}
+	},
+	"cortex-gpon-service": {
+		"description": "Read and switch the fibre link service and OMCI (/etc/config/g1425mb-fibre, g1425mb-omci): the Internet settings and the setup wizard turn them on for a WAN on the fibre port.",
+		"read": {
+			"uci": [ "g1425mb-fibre", "g1425mb-omci" ]
+		},
+		"write": {
+			"uci": [ "g1425mb-fibre", "g1425mb-omci" ]
+		}
+	},
+	"cortex-gpon-identity": {
+		"description": "Read and stage the owner-typed ONU identity override (/etc/config/g1425mb-gpon: serial number, PLOAM password or registration ID, LOID). The unit's factory identity is not part of it.",
+		"read": {
+			"uci": [ "g1425mb-gpon" ]
+		},
+		"write": {
+			"uci": [ "g1425mb-gpon" ]
+		}
+	}
+}

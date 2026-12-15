@@ -1,0 +1,14 @@
+#!/bin/sh
+# The ONU's hardware version override moved from g1425mb-omci (profile
+# hw_version) to the identity override in g1425mb-gpon (identity
+# hw_version), next to the serial it belongs with. An install that set
+# the old option gets it moved, unless the identity already has one.
+v=$(uci -q get g1425mb-omci.profile.hw_version) || exit 0
+if [ -z "$(uci -q get g1425mb-gpon.identity.hw_version)" ]; then
+	uci -q get g1425mb-gpon.identity >/dev/null || uci set g1425mb-gpon.identity=identity
+	uci set g1425mb-gpon.identity.hw_version="$v"
+	uci commit g1425mb-gpon
+fi
+uci delete g1425mb-omci.profile.hw_version
+uci commit g1425mb-omci
+exit 0

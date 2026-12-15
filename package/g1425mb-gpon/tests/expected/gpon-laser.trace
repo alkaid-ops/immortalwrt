@@ -1,0 +1,9 @@
+== trace
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+== output
+GPIO16 TX_DISABLE: output, driven high (laser off)
+ gpio-16  (                    |tx-disable          ) out hi
+UX3320 not loaded: chip-side check unavailable
+== exit 0

@@ -1,0 +1,20 @@
+== trace
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-step: insmod i2c-en7528-sif 
+insmod i2c-en7528-sif 
+gpon-step: insmod optical_frontend 
+insmod optical_frontend 
+gpon-step: insmod ux3320 
+insmod ux3320 
+gpon-step: laser-off check
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+== output
+GPIO16 TX_DISABLE: output, driven high (laser off)
+ gpio-16  (                    |tx-disable          ) out hi
+UX3320 sees TX_DISABLE asserted (A2 0x6e bit 7)
+UX3320 soft TX disable on (A2 0x6e bit 6)
+== exit 0

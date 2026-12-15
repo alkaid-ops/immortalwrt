@@ -1,0 +1,29 @@
+From: OpenWrt G-1425-MB port
+Subject: [PATCH] watchdog: use a 15 s default timeout on the EN7528
+
+The Airoha EN7528 watchdog is a 32-bit down-counter clocked at half the
+500 MHz SCU bus clock, so the longest representable timeout is about
+17.18 s. procd's generic 30 s default is rejected by the watchdog core
+with -EINVAL before the driver's set_timeout callback runs:
+
+  init:  WDT failed to set timeout 30s: Invalid argument
+  procd: WDT failed to set timeout 30s: Invalid argument
+
+15 s is inside the hardware limit and still leaves one 5 s ping
+interval as margin.
+
+--- a/watchdog.c
++++ b/watchdog.c
+@@ -30,7 +30,11 @@
+ 
+ static struct uloop_timeout wdt_timeout;
+ static int wdt_fd = -1;
+-static int wdt_drv_timeout = 30;
++/*
++ * EN7528: 32-bit watchdog counter at half the 500 MHz bus clock, so the
++ * maximum is about 17.2 s. Keep one 5 s ping interval of margin.
++ */
++static int wdt_drv_timeout = 15;
+ static int wdt_frequency = 5;
+ static bool wdt_magicclose = false;
+ 

@@ -1,0 +1,94 @@
+Pulse SCU resets with assert/deassert when the controller has no .reset op.
+clk-en7523 (EN7523/EN7528 SCU) implements only assert/deassert/status, so
+reset_control_reset() fails with -ENOTSUPP and the EN7528 CSI wrapper probe
+aborted on the Nokia G-2425G (2026-12-01 bring-up).
+
+--- a/src/en75xx_isi_spi.c	2026-12-01 13:40:47.039694256 +0530
++++ b/src/en75xx_isi_spi.c	2026-12-01 13:40:47.054047629 +0530
+@@ -69,6 +69,7 @@
+ #include <linux/spi/spi.h>
+ #include <linux/string.h>
+ 
++#include "en75xx_reset.h"
+ #include "en75xx_scu.h"
+ 
+ /*
+@@ -497,7 +498,7 @@
+ 	 * immediately after setting the interface mode above.
+ 	 */
+ 	if (isi->rst) {
+-		ret = reset_control_reset(isi->rst);
++		ret = en75xx_reset_pulse(isi->rst);
+ 		if (ret)
+ 			return dev_err_probe(isi->dev, ret,
+ 					     "cannot pulse the ISI reset\n");
+--- a/src/en75xx_pcm.c	2026-12-01 13:40:47.039753077 +0530
++++ b/src/en75xx_pcm.c	2026-12-01 13:40:47.054369202 +0530
+@@ -27,6 +27,7 @@
+ #include <linux/unaligned.h>
+ #include <linux/workqueue.h>
+ 
++#include "en75xx_reset.h"
+ #include "../include/en75xx_voice.h"
+ #include "en75xx_pcm_regs.h"
+ #include "en75xx_g711.h"
+@@ -304,7 +305,7 @@
+ 	if (!pcm->rst)
+ 		return 0;
+ 
+-	return reset_control_reset(pcm->rst);
++	return en75xx_reset_pulse(pcm->rst);
+ }
+ 
+ /*
+--- a/src/en75xx_reset.h	1970-01-01 05:30:00.000000000 +0530
++++ b/src/en75xx_reset.h	1970-01-01 05:30:00.000000000 +0530
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Pulse a reset line. The EN7523/EN7528 SCU reset controller (clk-en7523,
++ * "airoha,en7523-scu") implements only assert/deassert/status, so
++ * reset_control_reset() returns -ENOTSUPP there. Fall back to an explicit
++ * assert, hold, deassert, the same set/wait/clear of SYS SCU 0x834 that the
++ * vendor modules do (spi.ko SPI_Reset: 5 ms).
++ */
++#ifndef _EN75XX_RESET_H
++#define _EN75XX_RESET_H
++
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/reset.h>
++
++static inline int en75xx_reset_pulse(struct reset_control *rst)
++{
++	int ret = reset_control_reset(rst);
++
++	if (ret != -ENOTSUPP && ret != -EOPNOTSUPP)
++		return ret;
++	ret = reset_control_assert(rst);
++	if (ret)
++		return ret;
++	usleep_range(5000, 6000);
++	return reset_control_deassert(rst);
++}
++
++#endif /* _EN75XX_RESET_H */
+--- a/src/en75xx_zsi.c	2026-12-01 13:40:47.039797457 +0530
++++ b/src/en75xx_zsi.c	2026-12-01 13:40:47.054115050 +0530
+@@ -35,6 +35,7 @@
+ #include <linux/reset.h>
+ #include <linux/slab.h>
+ 
++#include "en75xx_reset.h"
+ #include "en75xx_scu.h"
+ #include "en75xx_zsi.h"
+ 
+@@ -231,7 +232,7 @@
+ 	int ret;
+ 
+ 	if (zsi->rst) {
+-		ret = reset_control_reset(zsi->rst);
++		ret = en75xx_reset_pulse(zsi->rst);
+ 		if (ret)
+ 			return ret;
+ 		usleep_range(20000, 25000);

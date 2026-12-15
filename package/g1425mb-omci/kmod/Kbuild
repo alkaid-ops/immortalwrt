@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Nokia G-1425-MB OMCI channel: frames between omcid and the ONU MAC driver.
+ccflags-y += -I$(src)/../src/include
+obj-m += g1425mb-omci.o

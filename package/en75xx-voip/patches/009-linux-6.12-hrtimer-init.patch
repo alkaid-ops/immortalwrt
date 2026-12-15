@@ -1,0 +1,19 @@
+From: OpenWrt 25.12 G-1425-MB port <local@invalid>
+Subject: [PATCH] drv_tapi_dxs: use hrtimer_init on Linux 6.12
+
+Linux 6.12 does not have hrtimer_setup(); it uses hrtimer_init() plus
+assigning the callback separately. This is a 6.12 port of the vendor
+driver, not a functional change.
+
+--- a/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/tapi/drv_tapi_linux_timers.c
++++ b/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/tapi/drv_tapi_linux_timers.c
+@@ -740,7 +740,8 @@
+    pTimerData->pTimerEntry = pTimerEntry;
+    pTimerData->nArgument = nArgument;
+    pTimerData->bStopped = IFX_FALSE;
+-   hrtimer_setup(&pTimerData->Timer_HR, TAPI_timer_call_back, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++   hrtimer_init(&pTimerData->Timer_HR, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++   pTimerData->Timer_HR.function = TAPI_timer_call_back;
+ 
+    /* Initialize Timer Task */
+    INIT_WORK(&(pTimerData->timerTask), TAPI_tqueue);

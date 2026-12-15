@@ -1,0 +1,52 @@
+#!/bin/sh
+# Early-load econet-eth on the Nokia G-1425-MB. Sourced by /etc/preinit.
+#
+# The normal OpenWrt module load happens in /etc/init.d/boot (S10boot),
+# which only runs after procd reaches STATE_INIT. Loading econet-eth here,
+# during preinit, makes the gmac0 netdev (eth0) exist early so the built-in
+# mt7530-mmio DSA driver can resolve its CPU-port conduit:
+#
+#   1fb58000.ethernet-switch: ethernet = <&gmac0>  -> of_find_net_device_by_node()
+#
+# Without it dsa_port_parse_of() returns -EPROBE_DEFER forever and no lan1..4
+# netdevs appear. Board-conditional: all other econet boards keep the old
+# behaviour.
+#
+# /sbin/kmodloader is the ubox "loader" personality: its first argument is a
+# directory/prefix, not a module name. Passing a bare module name (the old
+# `kmodloader econet-eth` call) globs a non-existent directory, loads nothing
+# and still exits 0. Pass the modules.d file prefix instead:
+#   /sbin/kmodloader /etc/modules.d/90-econet-eth
+# which globs /etc/modules.d/90-econet-eth* and loads only that module (plus
+# its dependencies). The rc alone is not proof: kmodloader's loader mode
+# leaves rc=0 even when a module fails, so also check /sys/module/econet_eth.
+
+g1425mb_load_econet_eth() {
+	[ "$(board_name)" = "nokia,g1425-mb" ] || return 0
+
+	if [ ! -e "/lib/modules/$(uname -r)/econet-eth.ko" ]; then
+		echo "g1425mb: econet-eth.ko not present, early load skipped" > /dev/console
+		return 0
+	fi
+
+	echo "g1425mb: early load econet-eth" > /dev/console
+	/sbin/kmodloader /etc/modules.d/90-econet-eth
+	rc=$?
+	echo "g1425mb: kmodloader /etc/modules.d/90-econet-eth rc=$rc" > /dev/console
+	if [ -d /sys/module/econet_eth ]; then
+		echo "g1425mb: econet-eth module loaded" > /dev/console
+	else
+		echo "g1425mb: ERROR econet-eth module NOT loaded" > /dev/console
+	fi
+
+	# The platform driver registers eth0 before returning from modprobe;
+	# the deferred DSA probe then runs from the driver-core workqueue.
+	# A short delay lets the lan1..lan4 netdevs show up in this log.
+	sleep 1
+	for nd in /sys/class/net/*; do
+		[ -e "$nd" ] || continue
+		echo "g1425mb: netdev ${nd##*/}" > /dev/console
+	done
+}
+
+boot_hook_add preinit_main g1425mb_load_econet_eth

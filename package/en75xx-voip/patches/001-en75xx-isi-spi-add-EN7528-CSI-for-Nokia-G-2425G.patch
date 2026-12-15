@@ -1,0 +1,49 @@
+Add an econet,en7528-csi-spi transport for the Nokia G-2425G-A (EN7528 + PEF32001).
+Applies to https://github.com/Sirherobrine23/airoha_voip at 01cb43c. Untested on hardware.
+
+--- a/src/en75xx_isi_spi.c
++++ b/src/en75xx_isi_spi.c
+@@ -635,11 +635,43 @@
+ 	.needs_en751221_clk = true,
+ };
+ 
++/*
++ * Nokia G-2425G-A (EN7528, GET_HIR()==0xb, one PEF32001). Recovered from that
++ * board's stock spi.ko/pcm1.ko/drv_dxs.ko (3.18.21, Nokia firmware 2023):
++ *  - drv_dxs dxs_init_spi() stores slicInterfType = 3 (CSI) before SPI_cfg();
++ *  - SPI_Reset(3) sets SYS SCU 0x94[3:0] = 5 and pulses SYS 0x834 bit 0
++ *    (PCM1_ZSI_ISI_RST); it does not toggle a reset pad because the
++ *    compiled-in CSI_reset_gpio is 2, i.e. the board resets the DXS through
++ *    GPIO2 as a plain GPIO (OEM logical GPIO 254, toggled by mtk_voice);
++ *  - spi_wraper_{write_cmd,write_data,read_data}() acknowledge STATUS with
++ *    read/OR/write, as on EN7523;
++ *  - chipScuReg entry 3: 0x15c clock-source field mask 0x1f4000, DEV1 route
++ *    0x80000 (the bit the EN7528 pinctrl calls PCM1_MODE); 0x130 |= 0xc00.
++ *    set_gpio_clocksrc(CSI) would also set 0x10000 (GPIO2 -> PCM reset pad),
++ *    which the stock board does not leave set, so it is not set here;
++ *  - pcm1.ko pcmCheckXponMode(): free-running PCM clock 0x12c = 8,
++ *    0x130 = 0x230c01 (needs_en7528_clk); GPON-locked clock (ONU in O5) is
++ *    0x12c = 6, 0x130 = 0x540d01 and is not handled here.
++ * Not tested on hardware.
++ */
++static const struct en75xx_isi_quirks en7528_csi_quirks = {
++	.csi = true,
++	.status_ack_rmw = true,
++	.needs_en7528_clk = true,
++	.chip_scu_clksrc_reg = EN7528_CHIP_SCU_CLKSRC,
++	.chip_scu_clksrc_mask = EN7528_CHIP_SCU_CLKSRC_MASK,
++	.chip_scu_gpio_dev1 = EN7528_CHIP_SCU_GPIO_DEV1,
++	.chip_scu_pinmux_reg = EN7528_CHIP_SCU_PINMUX,
++	.chip_scu_pinmux_mask = EN7528_CHIP_SCU_PINMUX_MASK,
++	.chip_scu_pinmux_set = EN7528_CHIP_SCU_PINMUX_MASK,
++};
++
+ static const struct of_device_id en75xx_isi_spi_of_match[] = {
+ 	{ .compatible = "econet,en751221-csi-spi", .data = &en751221_csi_quirks },
+ 	{ .compatible = "airoha,en7523-isi-spi", .data = &en7523_isi_quirks },
+ 	{ .compatible = "airoha,en7523-csi-spi", .data = &en7523_csi_quirks },
+ 	{ .compatible = "econet,en7528-isi-spi", .data = &en7528_isi_quirks },
++	{ .compatible = "econet,en7528-csi-spi", .data = &en7528_csi_quirks },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, en75xx_isi_spi_of_match);

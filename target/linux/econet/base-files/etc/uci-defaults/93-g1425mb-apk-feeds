@@ -1,0 +1,18 @@
+#!/bin/sh
+# The custom econet/en7528 target has no upstream apk feed. The build's
+# distfeeds.list contains a targets/econet/en7528 URL that would always 404.
+# Keep only generic mipsel_24kc feeds so apk does not report a bogus target
+# feed. Kernel/custom packages still require rebuilding this image.
+F=/etc/apk/repositories.d/distfeeds.list
+[ -f "$F" ] || exit 0
+if grep -q 'targets/econet/en7528' "$F" 2>/dev/null; then
+	cat > "$F" <<'EOF'
+# generic mipsel_24kc feeds only; the custom en7528 target has no upstream feed.
+# ImmortalWrt v25.12.2 package repositories (the OpenWrt port used the OpenWrt
+# snapshot URLs; the package ABI matches this ImmortalWrt release).
+https://downloads.immortalwrt.org/releases/25.12.2/packages/mipsel_24kc/base/packages.adb
+https://downloads.immortalwrt.org/releases/25.12.2/packages/mipsel_24kc/luci/packages.adb
+https://downloads.immortalwrt.org/releases/25.12.2/packages/mipsel_24kc/packages/packages.adb
+EOF
+fi
+exit 0

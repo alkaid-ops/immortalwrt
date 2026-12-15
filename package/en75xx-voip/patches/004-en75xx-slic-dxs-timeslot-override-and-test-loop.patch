@@ -1,0 +1,101 @@
+en75xx-slic-dxs: DXS timeslot override and 8 kHz test loop for slot discovery.
+
+maxlinear,pcm-timeslots = <rx tx> (or pcm_rx_slot/pcm_tx_slot) sets the DXS
+PCM timeslots of line 0 instead of deriving both from the SoC slot bits.
+test_loop=1 closes the DXS 8 kHz loop in voice mode (IFX_TAPI_TEST_LOOP), so
+audio written to /dev/en75xx-fxsN comes back on read without a phone.
+
+--- a/src/en75xx_slic_dxs.c	2026-12-01 13:48:59.453792956 +0530
++++ b/src/en75xx_slic_dxs.c	2026-12-01 13:48:59.462744109 +0530
+@@ -31,6 +31,17 @@
+ module_param(hardware_tones, bool, 0444);
+ MODULE_PARM_DESC(hardware_tones, "Expose the DXS internal analog tone generator (default off)");
+ 
++/* PCM slot discovery without a phone (Nokia G-2425G bring-up). */
++static int pcm_rx_slot = -1;
++module_param(pcm_rx_slot, int, 0444);
++MODULE_PARM_DESC(pcm_rx_slot, "Override the DXS PCM RX timeslot (bytes) of line 0; -1 uses DT or the SoC TX bit / 8");
++static int pcm_tx_slot = -1;
++module_param(pcm_tx_slot, int, 0444);
++MODULE_PARM_DESC(pcm_tx_slot, "Override the DXS PCM TX timeslot (bytes) of line 0; -1 uses DT or the SoC RX bit / 8");
++static bool test_loop;
++module_param(test_loop, bool, 0444);
++MODULE_PARM_DESC(test_loop, "Voice mode: close the DXS 8 kHz test loop (PCM RX looped to PCM TX in the SLIC); test only");
++
+ struct en75xx_dxs;
+ struct en75xx_dxs_line {
+ 	struct en75xx_dxs *dxs;
+@@ -58,6 +69,8 @@
+ 	bool stopping;
+ 	u32 faults;
+ 	u32 loaded_fw;
++	int slot_rx;
++	int slot_tx;
+ };
+ 
+ static int dxs_ioctl(struct en75xx_dxs *dxs, IFX_TAPI_KIO_HANDLE handle,
+@@ -385,6 +398,11 @@
+ 		/* TAPI slots count bytes. DXS RX follows SoC TX and vice versa. */
+ 		slot.nTimeslotRX = txbit / 8;
+ 		slot.nTimeslotTX = rxbit / 8;
++		/* Board override (maxlinear,pcm-timeslots or module parameters), line 0 only. */
++		if (i == 0 && dxs->slot_rx >= 0)
++			slot.nTimeslotRX = dxs->slot_rx;
++		if (i == 0 && dxs->slot_tx >= 0)
++			slot.nTimeslotTX = dxs->slot_tx;
+ 		slot.nResolution = IFX_TAPI_PCM_RES_NB_LINEAR_16BIT;
+ 		ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_PCM_CFG_SET, &slot);
+ 		if (!ret)
+@@ -396,8 +414,9 @@
+ 						    EN75XX_PCM_CODEC_LINEAR16, false);
+ 		if (ret)
+ 			return ret;
+-		dev_info(dxs->dev, "FXS %u: PCM channel %u, TX/RX bits %d/%d (DXS RX/TX slots %d/%d)\n",
+-			 i, line->pcm_channel, txbit, rxbit, txbit / 8, rxbit / 8);
++		dev_info(dxs->dev, "FXS %u: PCM channel %u, TX/RX bits %d/%d (DXS RX/TX slots %u/%u)\n",
++			 i, line->pcm_channel, txbit, rxbit,
++			 (unsigned int)slot.nTimeslotRX, (unsigned int)slot.nTimeslotTX);
+ 	}
+ 	return 0;
+ }
+@@ -535,6 +554,24 @@
+ 		goto fail;
+ 	}
+ 	dxs->count = count;
++	dxs->slot_rx = -1;
++	dxs->slot_tx = -1;
++	{
++		u32 ts[2];
++
++		if (!of_property_read_u32_array(dev->of_node, "maxlinear,pcm-timeslots", ts, 2)) {
++			dxs->slot_rx = ts[0];
++			dxs->slot_tx = ts[1];
++		}
++	}
++	if (pcm_rx_slot >= 0)
++		dxs->slot_rx = pcm_rx_slot;
++	if (pcm_tx_slot >= 0)
++		dxs->slot_tx = pcm_tx_slot;
++	if (dxs->slot_rx > 127 || dxs->slot_tx > 127) {
++		ret = -EINVAL;
++		goto fail;
++	}
+ 	for (i = 0; i < count; i++) {
+ 		dxs->line[i].dxs = dxs;
+ 		dxs->line[i].pcm_channel = channels[i];
+@@ -692,6 +729,15 @@
+ 			line->voice = NULL;
+ 			goto fail;
+ 		}
++		if (test_loop) {
++			IFX_TAPI_TEST_LOOP_t loop = {0};
++
++			loop.bAnalog = 1;
++			ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_TEST_LOOP, &loop);
++			if (ret)
++				goto fail;
++			dev_warn(dev, "FXS %u: DXS 8 kHz test loop CLOSED (test_loop=1): PCM RX is looped back to PCM TX\n", i);
++		}
+ 	}
+ 	platform_set_drvdata(pdev, dxs);
+ 	schedule_delayed_work(&dxs->events, msecs_to_jiffies(20));

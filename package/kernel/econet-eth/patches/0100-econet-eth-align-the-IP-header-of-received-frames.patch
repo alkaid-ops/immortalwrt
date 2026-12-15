@@ -1,0 +1,35 @@
+From: Sergey <onufriev.serg@gmail.com>
+Date: Tue, 10 Nov 2026 20:05:45 +0200
+Subject: [PATCH] econet-eth: align the IP header of received frames
+
+Enable QDMA RX_2B_OFFSET and reserve NET_IP_ALIGN so the IP header of
+received frames is 32-bit aligned, avoiding emulated unaligned accesses.
+
+Adapted to cjdelisle/econet_eth 3ba0abe3. Context from the zortald fork
+(eeaf20be) was adjusted to this source.
+
+diff --git a/econet_qdma.c b/econet_qdma.c
+--- a/econet_qdma.c
++++ b/econet_qdma.c
+@@ -184,6 +184,8 @@
+ 	if (!skb)
+ 		goto return_page;
+ 
++	/* see set_qregs_qcfg_rx_2b_offset() */
++	skb_reserve(skb, NET_IP_ALIGN);
+ 	__skb_put(skb, len);
+ 	skb_mark_for_recycle(skb);
+ 	skb->ip_summed = CHECKSUM_UNNECESSARY;
+@@ -921,6 +923,12 @@
+ 	set_qregs_qcfg_check_done(&qcfg, true);
+ 	set_qregs_qcfg_tx_wb_done(&qcfg, true);
+ 	set_qregs_qcfg_burst_size(&qcfg, QREGS_QCFG_BURST_SIZE_128_BYTES);
++	/* Have the QDMA write received frames NET_IP_ALIGN bytes into the
++	 * buffer, so that the IP header ends up 32-bit aligned (with or
++	 * without the 4-byte MTK DSA tag). Without it every IP/TCP header
++	 * access takes an address error exception and is emulated (~44 per
++	 * forwarded packet measured on EN7528). */
++	set_qregs_qcfg_rx_2b_offset(&qcfg, NET_IP_ALIGN == 2);
+ 	en75_wreg(qcfg, &qdma->regs->qdma_cfg);
+ 
+ 	en75_wreg(0U, &qdma->regs->rx_int_delay);

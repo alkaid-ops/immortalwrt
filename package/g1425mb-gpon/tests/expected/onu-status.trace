@@ -1,0 +1,23 @@
+== trace
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+== output
+== GPIO16
+driven high (laser off)
+== optics
+driver=ux3320 0.2-onu
+chip_id=UX3320S0
+soft_tx_disable=1
+tx_enabled=0
+== gpon-onu
+state=O2
+laser=off
+armed=0
+synced=1
+identity_loaded=1
+identity_source=ri
+halted=0
+halt_reason=test
+onu_id=1
+== exit 0

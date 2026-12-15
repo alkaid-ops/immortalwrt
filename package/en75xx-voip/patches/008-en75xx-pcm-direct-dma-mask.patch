@@ -1,0 +1,19 @@
+--- a/src/en75xx_pcm.c
++++ b/src/en75xx_pcm.c
+@@ -1343,11 +1343,11 @@
+ 		 pcm->swap_samples ? "enabled" : "disabled",
+ 		 swap_samples);
+ 
+-	ret = dma_set_mask_and_coherent(dev, pcm->soc->dma_mask);
+-	if (ret)
+-		return dev_err_probe(dev, ret,
+-				     "cannot configure DMA mask %#llx\n",
+-				     (unsigned long long)pcm->soc->dma_mask);
++	/* This platform device has no OF dma-ranges and the MIPS DMA mask
++	 * API rejects the PCM controller window here. The controller uses a
++	 * flat 29-bit address space, so set the masks directly. */
++	dev->dma_mask = &dev->coherent_dma_mask;
++	dev->coherent_dma_mask = pcm->soc->dma_mask;
+ 
+ 	ring_size = pcm->soc->ring_count * pcm->soc->desc_size;
+ 	pcm->tx_ring = dmam_alloc_coherent(dev, ring_size, &pcm->tx_ring_dma,

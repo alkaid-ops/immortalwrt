@@ -1,0 +1,49 @@
+en75xx-slic-dxs: say plainly when the DXS firmware is missing.
+
+Release images ship no MaxLinear firmware. Without it every mode but
+identify fails in request_firmware(); log which file is missing and where
+it comes from, next to the generic firmware-loader warning.
+
+--- a/src/en75xx_slic_dxs.c	2026-12-01 14:22:30.882202733 +0530
++++ b/src/en75xx_slic_dxs.c	2026-12-01 17:05:32.337326271 +0530
+@@ -478,6 +478,17 @@
+ 	return dxs_verify_firmware(dxs, stage);
+ }
+ 
++/*
++ * The MaxLinear PRAM firmware and BBD file are never shipped in an image;
++ * the owner extracts them from the stock firmware. Say so plainly instead
++ * of leaving only the generic "Direct firmware load ... failed".
++ */
++static void dxs_firmware_missing(struct device *dev, const char *name, int err)
++{
++	dev_err(dev, "DXS firmware missing: /lib/firmware/%s (%pe). It is not shipped; extract it from the stock image (fxs/tools/extract-dxs-firmware.sh). Only bringup_mode=identify works without it.\n",
++		name, ERR_PTR(err));
++}
++
+ static int en75xx_dxs_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev, *supplier;
+@@ -604,16 +615,20 @@
+ 				goto fail;
+ 		}
+ 		ret = request_firmware(&bbd, bbdname, dev);
+-		if (ret)
++		if (ret) {
++			dxs_firmware_missing(dev, bbdname, ret);
+ 			goto fail;
++		}
+ 	}
+ 	if (strcmp(mode, "identify")) {
+ 		ret = of_property_read_string(dev->of_node, "firmware-name", &fwname);
+ 		if (ret)
+ 			goto fail;
+ 		ret = request_firmware(&fw, fwname, dev);
+-		if (ret)
++		if (ret) {
++			dxs_firmware_missing(dev, fwname, ret);
+ 			goto fail;
++		}
+ 	}
+ 	snprintf(name, sizeof(name), "dxs%u", (dxs->index + 1) * 10);
+ 	dxs->handle = ifx_tapi_kopen(name);

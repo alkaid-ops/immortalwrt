@@ -1,0 +1,54 @@
+en75xx-voice: pin the SLIC bridge module while a line is open.
+
+rmmod of en75xx-slic-dxs while Asterisk held /dev/en75xx-fxs0 freed the
+line under the open file, and Asterisk's next poll() jumped into the
+unloaded module: a kernel panic any root user could trigger (G-2425G,
+2026-12-01). Take a reference on the bridge driver's module in open()
+and drop it in release(), so the rmmod fails with "in use" instead.
+
+--- a/src/en75xx_voice_core.c	2026-11-27 13:48:50.000000000 +0530
++++ b/src/en75xx_voice_core.c	2026-12-01 17:41:54.117784637 +0530
+@@ -43,6 +43,7 @@
+ 
+ struct en75xx_voice_file {
+ 	struct en75xx_voice_line *line;
++	struct module *owner;	/* the SLIC bridge, pinned while open */
+ 	int event_seq;
+ };
+ 
+@@ -58,6 +59,19 @@
+ 	if (!vf)
+ 		return -ENOMEM;
+ 
++	/*
++	 * The line, its ops and slic_priv belong to the SLIC bridge driver
++	 * (en75xx-slic-dxs, -le9642, -si3219x). fops.owner only pins this
++	 * module, so without this an rmmod of the bridge while a process
++	 * holds the device open frees the line under it, and the next
++	 * poll() oopses. Pin the bridge until release.
++	 */
++	vf->owner = line->dev->driver ? line->dev->driver->owner : NULL;
++	if (!try_module_get(vf->owner)) {
++		kfree(vf);
++		return -ENODEV;
++	}
++
+ 	mutex_lock(&line->lock);
+ 	if (line->opened) {
+ 		ret = -EBUSY;
+@@ -77,6 +91,7 @@
+ 
+ out_unlock:
+ 	mutex_unlock(&line->lock);
++	module_put(vf->owner);
+ 	kfree(vf);
+ 	return ret;
+ }
+@@ -103,6 +118,7 @@
+ 		line->opened = false;
+ 	}
+ 	mutex_unlock(&line->lock);
++	module_put(vf->owner);
+ 	kfree(vf);
+ 	return 0;
+ }

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Up to 2026-12 the second fibre VLAN (4052 by default) was set up as
+# IPTV: interface "iptv" on pon0.4052, DHCP, default route and DNS
+# included. On Tata Play that VLAN carries the landline (its
+# pre-configuration file calls it VOIP), and once the OLT opened it the
+# DHCP default route took the Internet traffic away from PPPoE. Here an
+# install that still has the old default becomes a voice VLAN:
+# g1425mb-omci.wan.wan2_service VOIP, network.iptv on that VLAN renamed
+# "voip" with its own routing table (g1425mb-cwmp's voip_table(), the
+# rule the planner uses) and no DNS for the router. A second VLAN the owner set up some other
+# way (another VLAN, service or device) is left alone.
+
+# the old shipped plan, frozen on purpose: it must keep matching installs
+# from before the change, whatever the default (src/config.c) is now
+vid=$(uci -q get g1425mb-omci.wan.wan2_vlan)
+[ "$vid" = 4052 ] && [ "$(uci -q get g1425mb-omci.wan.wan2_service)" = IPTV ] || exit 0
+
+# the table before any change: if ucode cannot say, nothing is touched and
+# the script stays for the next boot (uci-defaults keeps a failed one)
+table=$(ucode -e 'import { voip_table } from "g1425mb.cwmp"; print(voip_table(ARGV[0]));' "$vid") || exit 1
+case $table in '' | *[!0-9]*) exit 1 ;; esac
+
+uci set g1425mb-omci.wan.wan2_service=VOIP
+uci commit g1425mb-omci
+
+# pon0: the fibre port (g1425mb.cwmp PON; ci/ssot.d/hw-fibre.sh)
+[ "$(uci -q get network.iptv.device)" = "pon0.$vid" ] || exit 0
+[ "$(uci -q get network.iptv.proto)" = dhcp ] || exit 0
+uci -q get network.voip >/dev/null && exit 0
+
+uci rename network.iptv=voip
+uci set network.voip.ip4table=$table
+uci set network.voip.ip6table=$table
+uci set network.voip.peerdns=0
+uci -q delete network.voip.defaultroute
+uci commit network
+
+# the wan zone listed "iptv"
+for z in $(uci -q show firewall | sed -n 's/^firewall\.\([^.=]*\)=zone$/\1/p'); do
+	nets=$(uci -q get firewall.$z.network) || continue
+	case " $nets " in *" iptv "*) ;; *) continue ;; esac
+	uci -q delete firewall.$z.network
+	for n in $nets; do
+		[ "$n" = iptv ] && n=voip
+		uci add_list firewall.$z.network="$n"
+	done
+done
+uci commit firewall
+
+# an IGMP proxy upstream on "iptv" (multicast comes on the Internet VLAN)
+for s in $(uci -q show igmpproxy | sed -n 's/^igmpproxy\.\([^.=]*\)\.network=.iptv.$/\1/p'); do
+	uci set igmpproxy.$s.network=wan
+done
+[ -f /etc/config/igmpproxy ] && uci commit igmpproxy
+
+exit 0

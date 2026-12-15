@@ -1,0 +1,39 @@
+From: OpenWrt G-1425-MB port
+Subject: [PATCH] net: phy: mediatek: ge-soc: allow boards without GBE LED pinctrl
+
+The EN7528/AN7581 PHY driver unconditionally requests the "gbe-led"
+pinctrl state and logs an error when the state does not exist. Boards
+such as the Nokia G-1425-MB drive their LAN LEDs directly from SoC
+GPIOs through gpio-leds; there is no PHY LED pinmux to select, so
+devm_pinctrl_get_select() returns -ENODEV on every boot:
+
+  mdio_bus mt7530-0: Failed to setup PHY LED pinctrl  (x4)
+
+Treat a missing pinctrl state as "no PHY LED mux" instead of an error.
+Real pinctrl failures (deferred probe, bad pin configuration) are still
+reported.
+
+--- a/drivers/net/phy/mediatek/mtk-ge-soc.c
++++ b/drivers/net/phy/mediatek/mtk-ge-soc.c
+@@ -1322,7 +1322,9 @@
+ 
+ 	/* Only now setup pinctrl to avoid bogus blinking */
+ 	pinctrl = devm_pinctrl_get_select(&phydev->mdio.dev, "gbe-led");
+-	if (IS_ERR(pinctrl))
++	/* Boards without a PHY LED pinmux (LAN LEDs on direct GPIOs) have
++	 * no "gbe-led" state; that is normal, not an error. */
++	if (IS_ERR(pinctrl) && PTR_ERR(pinctrl) != -ENODEV)
+ 		dev_err(&phydev->mdio.bus->dev,
+ 			"Failed to setup PHY LED pinctrl\n");
+ 
+@@ -1434,7 +1436,9 @@
+ 
+ 	/* Toggle pinctrl to enable PHY LED */
+ 	pinctrl = devm_pinctrl_get_select(&phydev->mdio.dev, "gbe-led");
+-	if (IS_ERR(pinctrl))
++	/* Boards without a PHY LED pinmux (LAN LEDs on direct GPIOs) have
++	 * no "gbe-led" state; that is normal, not an error. */
++	if (IS_ERR(pinctrl) && PTR_ERR(pinctrl) != -ENODEV)
+ 		dev_err(&phydev->mdio.bus->dev,
+ 			"Failed to setup PHY LED pinctrl\n");
+ 

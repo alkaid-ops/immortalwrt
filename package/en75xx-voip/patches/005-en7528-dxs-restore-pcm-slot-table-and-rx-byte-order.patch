@@ -1,0 +1,89 @@
+EN7528 + PEF32001 (Nokia G-2425G): PCM slot table and capture byte order.
+
+en75xx-slic-dxs: re-apply the SoC PCM timeslot table at probe. The ISI/CSI
+wrapper shares its reset line with PCM and en75xx-isi-spi pulses it, which
+leaves the table at its reset value (0x00080000) and the slots never meet.
+
+en75xx-pcm: rx_byteswap (module parameter, or DT airoha,pcm-rx-byteswap)
+swaps the bytes of each received linear sample after the pair swap. Found
+with the DXS 8 kHz test loop and with the DXS tone generator heard back
+through the line hybrid (notes/research/fxs.md section 9.5).
+
+--- a/src/en75xx_pcm.c	2026-12-01 14:22:16.759494074 +0530
++++ b/src/en75xx_pcm.c	2026-12-01 14:22:30.882108532 +0530
+@@ -73,6 +73,10 @@
+ module_param_named(swap_samples, swap_samples, int, 0644);
+ MODULE_PARM_DESC(swap_samples, "Sample pair swap for 16-bit linear PCM (-1: auto/DTS, 0: disabled, 1: enabled/swap)");
+ 
++static int rx_byteswap = -1;
++module_param_named(rx_byteswap, rx_byteswap, int, 0644);
++MODULE_PARM_DESC(rx_byteswap, "Swap the two bytes of each received 16-bit linear sample after the pair swap (-1: DTS airoha,pcm-rx-byteswap, 0: off, 1: on)");
++
+ static bool alc_enable = true;
+ module_param_named(alc_enable, alc_enable, bool, 0644);
+ MODULE_PARM_DESC(alc_enable, "Enable vendor-derived Auto Level Control (ALC) and noise gate on RX");
+@@ -222,6 +226,7 @@
+ 	bool running;
+ 	bool swap_samples;
+ 	bool big_endian_samples;
++	bool rx_byteswap;
+ 	u64 dma_errors;
+ };
+ 
+@@ -233,6 +238,13 @@
+ 	return container_of(pcm, struct en75xx_pcm_dev, pub);
+ }
+ 
++static inline bool en75xx_pcm_is_rx_byteswap(struct en75xx_pcm_dev *pcm)
++{
++	if (rx_byteswap >= 0)
++		return !!rx_byteswap;
++	return pcm->rx_byteswap;
++}
++
+ static inline bool en75xx_pcm_is_swap_samples(struct en75xx_pcm_dev *pcm)
+ {
+ 	if (swap_samples >= 0)
+@@ -616,6 +628,16 @@
+ 			d[i] = s[i + 1];
+ 			d[i + 1] = s[i];
+ 		}
++		/*
++		 * The PEF32001 on the Nokia G-2425G (EN7528 CSI) receives
++		 * playback in this pair-swapped order but sends capture with
++		 * the bytes of each sample swapped as well: a DXS test loop
++		 * and the DXS tone generator heard through the line hybrid
++		 * both come back clean only with this extra swap.
++		 */
++		if (en75xx_pcm_is_rx_byteswap(pcm))
++			for (i = 0; i < EN75XX_PCM_FRAME_SAMPLES; i++)
++				d[i] = swab16(d[i]);
+ 		data = tmp;
+ 	} else if (ch->lec || do_alc) {
+ 		memcpy(tmp, src, EN75XX_PCM_FRAME_BYTES);
+@@ -1315,6 +1337,7 @@
+ 	pcm->swap_samples = pcm->soc->swap_samples ||
+ 			    device_property_read_bool(dev, "airoha,pcm-swap-samples");
+ 	pcm->big_endian_samples = device_property_read_bool(dev, "airoha,pcm-big-endian");
++	pcm->rx_byteswap = device_property_read_bool(dev, "airoha,pcm-rx-byteswap");
+ 	dev_info(dev, "PCM 16-bit linear sample pair swap: %s (default: %s, module param: %d)\n",
+ 		 en75xx_pcm_is_swap_samples(pcm) ? "enabled" : "disabled",
+ 		 pcm->swap_samples ? "enabled" : "disabled",
+--- a/src/en75xx_slic_dxs.c	2026-12-01 14:22:16.761114659 +0530
++++ b/src/en75xx_slic_dxs.c	2026-12-01 14:22:30.882202733 +0530
+@@ -528,6 +528,15 @@
+ 		ret = -ENOMEM;
+ 		goto fail;
+ 	}
++	/*
++	 * On EN7528 the ISI/CSI wrapper shares its reset line with PCM, and
++	 * en75xx-isi-spi pulses it at probe. That returns the PCM timeslot
++	 * table to its reset value (channel 0 at bit 0, 8-bit) while
++	 * en75xx-pcm still believes its interface is programmed, so the SoC
++	 * and DXS slots never meet. Re-apply the table here, before the
++	 * first DXS access.
++	 */
++	en75xx_pcm_iface_kick(dxs->pcm);
+ 
+ 	of_property_read_string(dev->of_node, "airoha,bringup-mode", &mode);
+ 	if (bringup_mode)

@@ -1,0 +1,10 @@
+== trace
+gpon-onu-step: disarm
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+== output
+state=O2
+laser=off
+armed=0
+== exit 0

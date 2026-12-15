@@ -1,0 +1,139 @@
+#!/bin/sh
+# g1425mb-fibre: keeps the GPON link up (Nokia G-1425-MB). Run by procd from
+# /etc/init.d/g1425mb-fibre; never by hand while that service runs.
+#
+#   loads the optics (I2C + UX3320), writes the receive-side init batches
+#   (RXINIT_DIR if present, else the built-in constants when the optics
+#   chip and the bosa loop mode match them), loads the ONU driver, starts omcid and
+#   arms the transmitter. While the ONU is registered (O5) it watches; when
+#   it falls back (TO1, deactivation, lost sync) it re-arms, backing off
+#   after repeated failures. A driver halt (TX fault, over-power) stops the
+#   loop: the laser stays off until the service is restarted.
+#
+# The laser goes on only through the driver's standard G.984 activation, on
+# the OLT's grants, with the unit's own identity.
+
+RXINIT_DIR=${RXINIT_DIR:-/root/gpon-rxinit}
+# defaults shipped in the package: the receive-side constants for loop
+# mode 2 (bosa params byte 42), one set per device-settings table:
+# UX3320S0 (chip ID "UX3320S0"), and UX3320B1 for optics whose chip ID
+# reads blank (their stock driver loads the B1 table; ux3320-onu.c)
+RXINIT_DEF=/usr/share/g1425mb-fibre/rxinit
+RXINIT_DEF_B1=/usr/share/g1425mb-fibre/rxinit-b1
+STATE=/var/run/g1425mb-fibre
+ONU=/usr/sbin/g1425mb-gpon-onu
+GPON=/usr/sbin/g1425mb-gpon
+# the drivers' paths, module names, the TX_DISABLE GPIO and
+# txdis_gpio_ok(): package g1425mb-gpon's include
+GPON_SH=/lib/g1425mb/gpon.sh
+[ -r "$GPON_SH" ] || { echo "g1425mb-fibre: $GPON_SH is missing (package g1425mb-gpon): nothing done" >&2; logger -t g1425mb-fibre "$GPON_SH is missing: fibre not started"; exit 1; }
+. "$GPON_SH"
+
+
+log() { logger -t g1425mb-fibre "$*"; echo "$*" > "$STATE/last"; }
+onu_dir() { ls -d "$GPON_ONU"/*/ 2>/dev/null | grep -v module | head -1; }
+field() { sed -n "s/^$1=//p" "$(onu_dir)status" 2>/dev/null; }
+
+mkdir -p "$STATE"
+echo starting > "$STATE/phase"
+
+# bosa_loop_mode: byte 42 of the factory "bosa" params block (read-only),
+# only if the block's CRC-16/MODBUS (bytes 126-127, LE) is valid; else empty
+bosa_loop_mode() {
+	local mtd
+	mtd=$(sed -n 's/^\(mtd[0-9]*\):.*"bosa"$/\1/p' /proc/mtd)
+	[ -n "$mtd" ] || return
+	dd if=/dev/$mtd bs=128 count=1 2>/dev/null | ucode -l fs -e '
+		let d = fs.stdin.read(128), c = 0xffff;
+		if (length(d) != 128) exit(0);
+		for (let i = 0; i < 126; i++) {
+			c ^= ord(d, i);
+			for (let k = 0; k < 8; k++) c = (c & 1) ? ((c >> 1) ^ 0xa001) : (c >> 1);
+		}
+		if (c == (ord(d, 126) | (ord(d, 127) << 8))) print(ord(d, 42));'
+}
+chip_id() { sed -n 's/^chip_id=//p' "$GPON_UX_ONU"/*/status "$GPON_UX_RX"/*/status 2>/dev/null | head -1; }
+waitfor() { log "$2"; echo "$1" > "$STATE/phase"; exec sleep 2147483647; }
+
+# /root/gpon-rxinit (owner-supplied) wins; else the defaults, after the
+# optics are up and only for the hardware they were taken from
+src=
+if [ -r "$RXINIT_DIR/bank6.txt" ] && [ -r "$RXINIT_DIR/bank3.txt" ]; then
+	src=$RXINIT_DIR
+fi
+
+if [ -z "$(onu_dir)" ]; then
+	$GPON load optics >/dev/null 2>&1 || { log "optics load failed"; exit 1; }
+	if [ -z "$src" ]; then
+		id=$(chip_id); lm=$(bosa_loop_mode)
+		case "$id" in
+		UX3320S0) src=$RXINIT_DEF ;;
+		blank) src=$RXINIT_DEF_B1 ;;
+		esac
+		[ -n "$src" ] && [ "$lm" = 2 ] ||
+			waitfor no-rxinit "optics ${id:-unknown}, loop mode ${lm:-unreadable}: the built-in receive init is for UX3320S0 or a blank chip ID, in loop mode 2; put this unit's bank6.txt and bank3.txt in $RXINIT_DIR"
+	fi
+	log "optics receive init from $src"
+	$GPON rxinit "$src/bank6.txt" "$src/bank3.txt" >/dev/null 2>&1 || { log "optics receive init failed"; exit 1; }
+	# the OMCI channel first: gpon-onu hooks up the OMCI transmit path
+	# when it probes, so a provider loaded later (by omcid) leaves the
+	# ONU receive-only and the OLT never provisions a service
+	[ -c /dev/g1425mb-omci ] || modprobe g1425mb-omci 2>/dev/null ||
+		log "OMCI channel module did not load"
+	ONU_OPTS="$ONU_OPTS" $ONU load >/dev/null 2>&1 || { log "ONU driver load failed"; exit 1; }
+fi
+D=$(onu_dir)
+[ -n "$D" ] || { log "ONU driver did not bind"; exit 1; }
+
+# The identity (the owner's override in g1425mb-gpon, else the unit's own).
+# A restart finds the driver already loaded, so write it on every start;
+# the driver takes it only while disarmed. The init script compares the
+# checksum to restart the link when the override changes.
+$ONU disarm >/dev/null 2>&1
+if $ONU identity >/dev/null 2>&1; then
+	log "ONU identity: $(field identity_source)"
+else
+	log "ONU identity not applied (see dmesg)"
+fi
+{ uci -q get g1425mb-gpon.identity.serial; uci -q get g1425mb-gpon.identity.ploam_password; uci -q get g1425mb-gpon.identity.hw_version; } |
+	sha256sum | cut -d' ' -f1 > "$STATE/identity.sum"
+
+ip link set "$GPON_NETDEV" up 2>/dev/null
+/etc/init.d/g1425mb-omci running 2>/dev/null || /etc/init.d/g1425mb-omci start
+
+fails=0
+while :; do
+	if [ "$(field halted)" = 1 ]; then
+		log "ONU halted: $(field halt_reason); laser off until the service restarts"
+		echo halted > "$STATE/phase"
+		exec sleep 2147483647
+	fi
+	st=$(field state)
+	if [ "$st" = O5 ]; then
+		[ "$(cat "$STATE/phase")" = up ] || { log "registered (O5, ONU-ID $(field onu_id))"; echo up > "$STATE/phase"; }
+		fails=0
+		sleep 5
+		continue
+	fi
+	if [ "$(field armed)" = 1 ]; then
+		echo registering > "$STATE/phase"
+		sleep 2
+		continue
+	fi
+	if [ "$(field synced)" != 1 ]; then
+		echo no-signal > "$STATE/phase"
+		sleep 5
+		continue
+	fi
+	# disarmed and not registered: arm, backing off after repeated failures
+	[ "$fails" -gt 0 ] && log "not registered ($st), re-arming (attempt $((fails + 1)))"
+	if echo 1 > "${D}arm" 2>/dev/null; then
+		echo registering > "$STATE/phase"
+	else
+		why=$(dmesg | sed -n 's/.*arm refused: //p' | tail -1)
+		log "arm refused: ${why:-see dmesg}"
+	fi
+	fails=$((fails + 1))
+	delay=$((fails < 3 ? 2 : fails < 10 ? 30 : 300))
+	sleep $delay
+done

@@ -1,0 +1,11 @@
+== trace
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-step: ux3320 rx_init batch bank6.txt (1 registers)
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+== output
+batch bank6.txt: written; bias 0, TX power 0, TX disabled
+== exit 0

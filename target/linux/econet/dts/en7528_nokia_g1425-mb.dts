@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include "en7528.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/*
+ * Nokia G-1425-MB (EcoNet EN7528HU, 512 MiB DDR3L, 256 MiB SPI-NAND,
+ * MT7592N 2.4 GHz + MT7613BEN/MT7663 5 GHz).
+ *
+ * VERIFIED-MAP / ONE-SHOT TRIAL DTS.
+ *
+ * - The partition map is verified from the G-1425-MB UART boot log and full
+ *   MTD dumps (see docs/09-verified-stock-map.md). The G-1425G-B
+ *   image0/linux/extfs map does NOT apply to this unit.
+ * - The stock bootloader is EcoNet bootbase v1.1 + an embedded LZMA bootram,
+ *   NOT U-Boot. It validates an HDR3 image by magic/length/CRC32 only and
+ *   does not require a signature. An unsigned HDR3 initramfs image is
+ *   bootable without replacing the bootloader. The old HDR2 wrapper is
+ *   incompatible. See docs/10-firmware-adaptation.md.
+ * - `ri+0x3e` is the confirmed base MAC. 2.4 GHz = base+0, 5 GHz = base+8,
+ *   observed as f8:22:29:77:4b:90 / f8:22:29:77:4b:98.
+ * - The Wi-Fi calibration EEPROMs are files in the stock `config` UBI
+ *   (/configs/etc/RT30xxEEPROM.bin and /configs/mtk7612/...), not an `extfs`
+ *   partition. This trial DTS only sets the MAC; the production plan uses a
+ *   `wifi_cal` partition (see docs/10).
+ * - All partitions are read-only. For the first BMT probe the &nand node
+ *   enables econet,bmt with the G-1425-MB reserve percentage (7% -> 143),
+ *   assert-reserve-size=143 and bbt-table-size=250. Remapping and factory
+ *   BBT writes stay disabled. This DTS is for a RAM-boot / one-shot
+ *   second-bank trial image, not a permanent install.
+ * - LEDs/keys/USB use the verified G1425MB hwconfig GPIO map. Polarity is
+ *   taken from stock Active=0 (assumed active-low) and must be confirmed.
+ */
+
+
+/ {
+	model = "Nokia G-1425-MB";
+	compatible = "nokia,g1425-mb", "econet,en7528";
+
+	aliases {
+		serial0 = &uart;
+		led-boot = &led_power;
+		led-running = &led_power;
+		led-failsafe = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	/*
+	 * The Airoha EN7581/EN7528 watchdog block is at 0x1fbf0100. The
+	 * upstream driver is drivers/watchdog/airoha_wdt.c and matches
+	 * "airoha,en7581-wdt"; its Kconfig currently depends on ARCH_AIROHA
+	 * and must be extended for CONFIG_ECONET (see docs/10). The timer
+	 * ticks at half the SCU bus clock, so use the SCU clock instead of a
+	 * guessed fixed 225 MHz.
+	 */
+	watchdog@1fbf0100 {
+		compatible = "airoha,en7581-wdt";
+		reg = <0x1fbf0100 0x3c>;
+		clocks = <&scu EN7523_CLK_BUS>;
+		clock-names = "bus";
+	};
+
+	/*
+	 * Stock 3.18.21 reports two usable banks:
+	 *   1affe000 @ 00002000 (low, 431.9 MiB)
+	 *   04000000 @ 9c000000 (high, 64 MiB)
+	 * The top 0x1b000000-0x1fffffff is NOT normal RAM. Describe only the
+	 * two real banks here; MIPS does not apply linux,usable-memory-range
+	 * (the previous single 512 MiB @ 0 node made the kernel use that
+	 * non-existent top 80 MiB).
+	 *
+	 * The high bank needs CONFIG_HIGHMEM=y in the target kernel config.
+	 * Micron MT41K256M16TW is 4 Gb = 512 MiB total.
+	 */
+	memory@2000 {
+		device_type = "memory";
+		reg = <0x00002000 0x1affe000>,
+		      <0x9c000000 0x04000000>;
+	};
+
+	chosen {
+		stdout-path = "/serial@1fbf0000:115200";
+		/*
+		 * Debug bootargs for the first slot-B bring-up:
+		 * - earlycon/keep_bootcon/ignore_loglevel: keep the early UART
+		 *   console alive through the real console handover.
+		 * - initcall_debug: show which initcall hangs.
+		 * - nol1par/nol2par: the stock 3.18 ErrCtl readback was
+		 *   0x0003000e (cache parity/ECC PE bit off); OpenWrt 6.18
+		 *   enables PE (0x00038011) and may hang on the EN7528
+		 *   cache. This is a test switch; remove only after UART proof.
+		 * - ubi.mtd names a non-existent partition on purpose: it stops
+		 *   OpenWrt's UBI auto-attach from touching the stock UBIs in
+		 *   "config" (mtd10), "data" (mtd11) and "log" (mtd13).
+		 * - panic=5/oops=panic make a bring-up crash reset instead of
+		 *   hanging.
+		 * - init_debug=4 is read by /sbin/init (initd/init.c) and passed
+		 *   to /sbin/procd as DBGLVL=4. It prints "Exec to real procd now",
+		 *   "Start/Started instance ubus::instance1[pid]",
+		 *   "Connection to ubus failed" and "Connected to ubus", which
+		 *   separates "ubusd did not start" from "procd cannot connect".
+		 * - g1425mb_diag=1 enables the board-conditional preinit diagnostics
+		 *   (module/netdev/ubus state dump + LAN fallback); it is only
+		 *   honoured on nokia,g1425-mb and never changes flash.
+		 */
+		bootargs = "console=ttyS0,115200 earlycon keep_bootcon ignore_loglevel initcall_debug init_debug=4 g1425mb_diag=1 nol1par nol2par panic=5 oops=panic ubi.mtd=g1425mb-test-no-ubi";
+	};
+};
+
+/*
+ * G1425MB GPIO map from /usr/hwconfig/G1425MB/hcfg.conf and led.conf.
+ * "software" LEDs are direct SoC GPIOs; "sdk" LEDs are driven by the stock
+ * tcledctrl module (GPIO 23/28 for USB, GPIO 31/33/35/37 for LAN). The
+ * upstream gpio-leds driver replaces both paths for a router/AP port.
+ *
+ * Polarity: hcfg uses Active=0, interpreted here as active-low. Wrong
+ * polarity only inverts the LED; confirm on hardware before finalizing.
+ *
+ * Led.Wlan.Pin=69 is outside the EN7528 GPIO range (0..41) and is driven by
+ * the MediaTek Wi-Fi driver, so it is not a gpio-led here.
+ */
+&{/} {
+leds {
+	compatible = "gpio-leds";
+
+	led_power: power {
+		label = "green:power";
+		gpios = <&pinctrl 8 GPIO_ACTIVE_LOW>;
+		default-state = "on";
+	};
+
+	led_enable: enable {
+		label = "green:led-enable";
+		gpios = <&pinctrl 9 GPIO_ACTIVE_LOW>;
+		default-state = "on";
+	};
+
+	led_pon: pon {
+		label = "green:pon";
+		gpios = <&pinctrl 6 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_optlink: optlink {
+		label = "green:optlink";
+		gpios = <&pinctrl 7 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_inet: inet {
+		label = "green:inet";
+		gpios = <&pinctrl 4 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_voip: voip {
+		label = "green:voip";
+		gpios = <&pinctrl 1 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_wps: wps {
+		label = "green:wps";
+		gpios = <&pinctrl 29 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_usb1: usb1 {
+		label = "green:usb1";
+		gpios = <&pinctrl 28 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_usb2: usb2 {
+		label = "green:usb2";
+		gpios = <&pinctrl 23 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_lan1: lan1 {
+		label = "green:lan1";
+		gpios = <&pinctrl 31 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_lan2: lan2 {
+		label = "green:lan2";
+		gpios = <&pinctrl 33 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_lan3: lan3 {
+		label = "green:lan3";
+		gpios = <&pinctrl 35 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+
+	led_lan4: lan4 {
+		label = "green:lan4";
+		gpios = <&pinctrl 37 GPIO_ACTIVE_LOW>;
+		default-state = "off";
+	};
+};
+
+/*
+ * Button.Reset.Pin=0, Button.Wlan.Pin=32, Button.Wps.Pin=30,
+ * Button.LedSwitch.Pin=34, all Active=0 (active-low).
+ * Only GPIO0-GPIO15 can raise an interrupt on this SoC, so WLAN/WPS/LED
+ * switch are polled; reset stays interrupt-driven.
+ */
+keys {
+	compatible = "gpio-keys";
+
+	key-reset {
+		label = "reset";
+		gpios = <&pinctrl 0 GPIO_ACTIVE_LOW>;
+		linux,code = <KEY_RESTART>;
+	};
+};
+
+keys-polled {
+	compatible = "gpio-keys-polled";
+	poll-interval = <100>;
+
+	key-wlan {
+		label = "wlan";
+		gpios = <&pinctrl 32 GPIO_ACTIVE_LOW>;
+		linux,code = <KEY_WLAN>;
+	};
+
+	key-wps {
+		label = "wps";
+		gpios = <&pinctrl 30 GPIO_ACTIVE_LOW>;
+		linux,code = <KEY_WPS_BUTTON>;
+	};
+
+	/*
+	 * OpenWrt's gpio-button-hotplug (which binds this "gpio-keys-polled"
+	 * node instead of mainline gpio-keys-polled) only accepts codes in
+	 * its button_map[]. KEY_BRIGHTNESS_TOGGLE (431) is not in that table,
+	 * so the whole keys-polled device used to fail with -22 and the WLAN
+	 * and WPS keys were lost too. KEY_LIGHTS_TOGGLE (542) maps to
+	 * "lights_toggle" and keeps the device probing.
+	 */
+	key-led {
+		label = "led-switch";
+		gpios = <&pinctrl 34 GPIO_ACTIVE_LOW>;
+		linux,code = <KEY_LIGHTS_TOGGLE>;
+	};
+};
+};
+
+&pcie0 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+/*
+ * USB: stock hwconfig has USB.number=2 but only one physical port; there is
+ * no VBUS GPIO in hcfg.conf, so no regulator node is declared yet. The xHCI
+ * controller and both PHYs are described in en7528.dtsi.
+ */
+&usb {
+	status = "okay";
+};
+
+/*
+ * 2.4 GHz: MT7592N, probes as MT7603E on PCIe port 0 (gen1).
+ *
+ * hcfg.conf says Wifi.Mac.Offset=0 and Wifi.2.Mac.Offset=8. The stock boot
+ * log confirms ra0=f8:22:29:77:4b:90 (base+0) and
+ * rai0=f8:22:29:77:4b:98 (base+8).
+ *
+ * Calibration EEPROM is not declared in this trial DTS: mt76 falls back to
+ * the chip OTP. Production uses the wifi_cal partition (docs/10).
+ */
+&slot0 {
+	status = "okay";
+
+	wifi@0,0 {
+		compatible = "mediatek,mt76";
+		reg = <0x0000 0 0 0 0>;
+		nvmem-cells = <&macaddr_ri 0>;
+		nvmem-cell-names = "mac-address";
+		ieee80211-freq-limit = <2400000 2500000>;
+	};
+};
+
+/* 5 GHz: MT7613BEN, handled as MT7663 on PCIe port 1 (gen2). */
+&slot1 {
+	status = "okay";
+
+	wifi@0,0 {
+		compatible = "mediatek,mt76";
+		reg = <0x0000 0 0 0 0>;
+		nvmem-cells = <&macaddr_ri 8>;
+		nvmem-cell-names = "mac-address";
+		ieee80211-freq-limit = <5000000 6000000>;
+	};
+};
+
+&gmac0 {
+	status = "okay";
+	nvmem-cells = <&macaddr_ri 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&switch {
+	status = "okay";
+};
+
+&gsw_port1 {
+	label = "lan1";
+	status = "okay";
+};
+
+&gsw_port2 {
+	label = "lan2";
+	status = "okay";
+};
+
+&gsw_port3 {
+	label = "lan3";
+	status = "okay";
+};
+
+&gsw_port4 {
+	label = "lan4";
+	status = "okay";
+};
+
+/*
+ * Read-only BMT/BBT probe (2026-12-13):
+ *
+ * - econet,bmt enables the en75_bmt driver, but remapping
+ *   (econet,enable-remap) and factory-BBT writes
+ *   (econet,can-write-factory-bbt) are deliberately NOT set. With the live
+ *   BBT/BMT valid and BMT size=0, the probe only reads the reserve area.
+ * - econet,pool-good-block-percent = 7 is the G-1425-MB bootloader value:
+ *   2048 * 7 / 100 = 143 blocks, starting at block 1905 (0xee20000).
+ *   The driver default is 8; other EcoNet boards keep that default.
+ * - assert-reserve-size=143 makes the driver fail early instead of using
+ *   the wrong reserve boundary if the calculation ever drifts.
+ * - bbt-table-size=250 matches the live RAWB checksum (1000 fails).
+ * - Every partition stays read-only; ubi.mtd=g1425mb-test-no-ubi keeps
+ *   OpenWrt's UBI auto-attach away from the stock config/data/log UBIs.
+ *
+ * Verified G-1425-MB physical map from the stock UART boot log and full MTD
+ * dumps. See docs/09-verified-stock-map.md and docs/13-bmt-bbt-alignment.md.
+ *
+ * nsb_master/nsb_slave and all_flash are intentionally omitted: they overlap
+ * the individual partitions (composite vendor views / whole-chip view) and
+ * cannot be siblings in fixed-partitions.
+ */
+&nand {
+	status = "okay";
+
+	econet,bmt;
+	econet,pool-good-block-percent = <7>;
+	econet,assert-reserve-size = <143>;
+	econet,bbt-table-size = <250>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x0000000 0x0040000>;
+			read-only;
+		};
+
+		partition@40000 {
+			label = "romfile";
+			reg = <0x0040000 0x0040000>;
+			read-only;
+		};
+
+		partition@80000 {
+			label = "kernel";
+			reg = <0x0080000 0x0240000>;
+			read-only;
+		};
+
+		partition@2c0000 {
+			label = "rootfs";
+			reg = <0x02c0000 0x1a20000>;
+			read-only;
+		};
+
+		partition@1ce0000 {
+			label = "reserved0";
+			reg = <0x1ce0000 0x0620000>;
+			read-only;
+		};
+
+		partition@2300000 {
+			label = "kernel_slave";
+			reg = <0x2300000 0x0240000>;
+			read-only;
+		};
+
+		partition@2540000 {
+			label = "rootfs_slave";
+			reg = <0x2540000 0x1a20000>;
+			read-only;
+		};
+
+		partition@3f60000 {
+			label = "reserved1";
+			reg = <0x3f60000 0x0620000>;
+			read-only;
+		};
+
+		partition@4580000 {
+			label = "bosa";
+			reg = <0x4580000 0x0040000>;
+			read-only;
+		};
+
+		partition@45c0000 {
+			label = "ri";
+			reg = <0x45c0000 0x0040000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				macaddr_ri: macaddr@3e {
+					compatible = "mac-base";
+					reg = <0x3e 0x6>;
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
+
+		partition@4600000 {
+			label = "flag";
+			reg = <0x4600000 0x0040000>;
+			read-only;
+		};
+
+		partition@4640000 {
+			label = "flagback";
+			reg = <0x4640000 0x0040000>;
+			read-only;
+		};
+
+		partition@4680000 {
+			label = "config";
+			reg = <0x4680000 0x0a00000>;
+			read-only;
+		};
+
+		partition@5080000 {
+			label = "data";
+			reg = <0x5080000 0x8000000>;
+			read-only;
+		};
+
+		partition@d080000 {
+			label = "oopsfs";
+			reg = <0xd080000 0x0600000>;
+			read-only;
+		};
+
+		partition@d680000 {
+			label = "log";
+			reg = <0xd680000 0x0a00000>;
+			read-only;
+		};
+
+		partition@e080000 {
+			label = "reserved2";
+			reg = <0xe080000 0x0a80000>;
+			read-only;
+		};
+	};
+};

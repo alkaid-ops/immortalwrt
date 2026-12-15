@@ -1,0 +1,77 @@
+#!/bin/sh
+#
+# Single A first-boot network override (SOURCE ONLY: not yet built or flashed).
+#
+# The shared board.d/02_network and the g1425mb-wifi static /etc/config/network
+# still describe the LAN bridge as lan1 lan2 lan3 lan4. Those files are
+# intentionally left untouched so the persistent and base nokia_g1425-mb
+# images keep working. This script rewrites only the single A box, where the
+# silkscreen "4-LAN" port is the WAN (physical netdev wan1, logical iface
+# still named "wan").
+#
+# Gates:
+#  * /proc/device-tree/model must be exactly "Nokia G-1425-MB". The base
+#    nokia_g1425-mb image shares that model but has no wan1 netdev and
+#    exits below; the persistent image reports "... Persistent" and exits
+#    here.
+#  * /sys/class/net/wan1 must exist (DSA port may probe late); wait up to
+#    10 seconds, then give up without changing anything.
+#  * network.@device[0] must be the br-lan bridge; otherwise do not touch
+#    the configuration at all.
+
+MODEL="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+[ "$MODEL" = "Nokia G-1425-MB" ] || exit 0
+
+i=0
+while [ ! -e /sys/class/net/wan1 ]; do
+	i=$((i + 1))
+	[ "$i" -ge 10 ] && exit 0
+	sleep 1
+done
+
+[ "$(uci -q get network.@device[0].name)" = "br-lan" ] || exit 0
+
+# Drop stale lan4/wan1 members from the LAN bridge. The static config/board.d
+# still lists lan4, and wan1 must never be bridged.
+uci -q del_list network.@device[0].ports='lan4'
+uci -q del_list network.@device[0].ports='wan1'
+
+# Ensure lan1 lan2 lan3 are present; add only the missing ones.
+for p in lan1 lan2 lan3; do
+	ports="$(uci -q get network.@device[0].ports)"
+	case " $ports " in
+	*" $p "*) ;;
+	*) uci -q add_list network.@device[0].ports="$p" ;;
+	esac
+done
+
+# Single A WAN on the physical wan1 netdev, DHCPv4 only.
+uci -q delete network.wan
+uci -q set network.wan=interface
+uci -q set network.wan.device='wan1'
+uci -q set network.wan.proto='dhcp'
+uci -q set network.wan.peerdns='1'
+uci -q set network.wan.ipv6='0'
+
+# Allow router-host web (80/443) from WAN. No SSH rule is added here.
+uci -q delete firewall.allow_web_wan
+uci -q set firewall.allow_web_wan=rule
+uci -q set firewall.allow_web_wan.name='Allow-Web-WAN'
+uci -q set firewall.allow_web_wan.src='wan'
+uci -q set firewall.allow_web_wan.proto='tcp'
+uci -q set firewall.allow_web_wan.dest_port='80 443'
+uci -q set firewall.allow_web_wan.target='ACCEPT'
+
+# The physical LAN4 LED now indicates the WAN port. Only retarget an
+# existing section; never create an empty one.
+if [ -n "$(uci -q get system.led_lan4)" ]; then
+	uci -q set system.led_lan4.dev='wan1'
+fi
+
+uci -q commit network
+uci -q commit system
+uci -q commit firewall
+
+reload_config >/dev/null 2>&1 || true
+
+exit 0

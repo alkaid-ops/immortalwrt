@@ -1,0 +1,18 @@
+drv_tapi_dxs: treat the EN7528 CSI controller as CSI.
+
+dxs_is_csi() only knew the EN7523 and EN751221 CSI compatibles, so on the
+Nokia G-2425G (econet,en7528-csi-spi, patch 001) the DXS access layer used
+plain SPI framing and the register access test failed with -EIO.
+
+--- a/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/dxs/drv_dxs_access.c	2026-12-01 13:42:48.644077578 +0530
++++ b/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/dxs/drv_dxs_access.c	2026-12-01 13:42:48.652983820 +0530
+@@ -520,7 +520,8 @@
+       return IFX_FALSE;
+    np = pDev->pSpiDev->controller->dev.of_node;
+    return of_device_is_compatible(np, "airoha,en7523-csi-spi") ||
+-          of_device_is_compatible(np, "econet,en751221-csi-spi");
++          of_device_is_compatible(np, "econet,en751221-csi-spi") ||
++          of_device_is_compatible(np, "econet,en7528-csi-spi");
+ #else
+    return IFX_FALSE;
+ #endif

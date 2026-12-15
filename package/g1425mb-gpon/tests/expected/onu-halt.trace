@@ -1,0 +1,7 @@
+== trace
+gpon-onu-step: halt
+== output
+laser=off
+halted=0
+halt_reason=test
+== exit 0

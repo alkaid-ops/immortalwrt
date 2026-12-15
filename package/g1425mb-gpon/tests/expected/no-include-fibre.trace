@@ -1,0 +1,5 @@
+== trace
+logger -t g1425mb-fibre @bin/lib/gpon.sh is missing: fibre not started
+== output
+g1425mb-fibre: @bin/lib/gpon.sh is missing (package g1425mb-gpon): nothing done
+== exit 1

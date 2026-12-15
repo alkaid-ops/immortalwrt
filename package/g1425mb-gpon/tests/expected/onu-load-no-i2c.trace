@@ -1,0 +1,8 @@
+== trace
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-onu-step: failed: load the I2C master first: g1425mb-gpon load optics (and rxinit)
+== output
+g1425mb-gpon-onu: load the I2C master first: g1425mb-gpon load optics (and rxinit)
+== exit 1

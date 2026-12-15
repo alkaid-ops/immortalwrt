@@ -1,0 +1,32 @@
+From: Sergey <onufriev.serg@gmail.com>
+Date: Wed, 11 Nov 2026 00:25:43 +0200
+Subject: [PATCH] econet-eth: use 1024 RX descriptors per QDMA ring
+
+128 RX descriptors hold about 1.5 ms at 1 Gbit/s. Use 1024 by default
+and expose en75_rx_descs as a module parameter (clamped 64..4096).
+
+Adapted to cjdelisle/econet_eth 3ba0abe3.
+
+diff --git a/econet_eth.c b/econet_eth.c
+--- a/econet_eth.c
++++ b/econet_eth.c
+@@ -266,12 +266,18 @@
+ 	return 0;
+ }
+ 
++/* At 1 Gbit/s 128 descriptors hold ~1.5 ms of traffic; a longer softirq
++ * delay overflows the switch buffer and it drops frames at ingress. */
++static int en75_rx_descs = 1024;
++module_param(en75_rx_descs, int, 0444);
++MODULE_PARM_DESC(en75_rx_descs, "RX descriptors per QDMA ring");
++
+ static void en75_prepare_qdma_cfg(struct en75_qdma_cfg *cfg,
+ 				  const struct en75_soc_data *soc)
+ {
+ 	memset(cfg, 0, sizeof(*cfg));
+ 	for (int i = 0; i < QDMA_NUM_CHAINS; i++)
+-		cfg->num_rx_descs[i] = 128;
++		cfg->num_rx_descs[i] = clamp(en75_rx_descs, 64, 4096);
+ 	for (int i = 0; i < QDMA_NUM_CHAINS; i++)
+ 		cfg->num_tx_descs[i] = 128;
+ 	for (int i = 0; i < QDMA_NUM_TX_DONE; i++)

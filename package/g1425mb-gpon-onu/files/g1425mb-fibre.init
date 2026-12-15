@@ -1,0 +1,63 @@
+#!/bin/sh /etc/rc.common
+# Fibre (GPON) link of the Nokia G-1425-MB: on when g1425mb-fibre.main.enabled
+# is 1 and the WAN (network.wan) is on the fibre port (pon0).
+
+START=19
+STOP=91
+USE_PROCD=1
+
+# GPON_NETDEV, the fibre port (package g1425mb-gpon's include)
+GPON_SH=/lib/g1425mb/gpon.sh
+
+# any interface on the fibre port (pon0 or a VLAN on it), whatever its name
+wan_on_pon() {
+	uci -q show network | grep -qE "^network\.[^.]+\.device='$GPON_NETDEV(\.[0-9]+)?'$"
+}
+
+start_service() {
+	config_load g1425mb-fibre
+	local enabled opts
+	config_get_bool enabled main enabled 0
+	config_get opts main onu_opts ''
+	[ "$enabled" = 1 ] || return 0
+	[ -r "$GPON_SH" ] || { logger -t g1425mb-fibre "$GPON_SH is missing (package g1425mb-gpon): fibre not started"; return 0; }
+	. "$GPON_SH"
+	wan_on_pon || { logger -t g1425mb-fibre "no interface is on $GPON_NETDEV: fibre not started"; return 0; }
+
+	uci -q get g1425mb-omci.main >/dev/null && [ "$(uci -q get g1425mb-omci.main.enabled)" != 1 ] &&
+		{ uci set g1425mb-omci.main.enabled=1; uci commit g1425mb-omci; }
+
+	procd_open_instance
+	procd_set_param command /usr/sbin/g1425mb-fibre
+	procd_set_param env ONU_OPTS="$opts"
+	procd_set_param respawn 3600 30 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	/usr/sbin/g1425mb-gpon-onu disarm >/dev/null 2>&1
+}
+
+id_sum() {
+	{ uci -q get g1425mb-gpon.identity.serial; uci -q get g1425mb-gpon.identity.ploam_password; uci -q get g1425mb-gpon.identity.hw_version; } |
+		sha256sum | cut -d' ' -f1
+}
+
+# a changed ONU identity override (Settings > Internet) needs the link to
+# register again; other changes only start the service if it is not running
+reload_service() {
+	local f=/var/run/g1425mb-fibre/identity.sum
+	if [ -s "$f" ] && [ "$(id_sum)" != "$(cat "$f")" ]; then
+		logger -t g1425mb-fibre "ONU identity changed: restarting the fibre link"
+		restart
+	else
+		start
+	fi
+}
+
+service_triggers() {
+	# the setup wizard moves the WAN to the fibre: start then
+	procd_add_reload_trigger g1425mb-fibre network g1425mb-gpon
+}

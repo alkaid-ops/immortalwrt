@@ -1,0 +1,137 @@
+#!/bin/sh
+# Board-conditional diagnostics for the Nokia G-1425-MB bring-up image.
+# Sourced by /etc/preinit. Never touches flash.
+#
+# Enabled only when /tmp/sysinfo/board_name is nokia,g1425-mb AND either
+#   - bootarg g1425mb_diag=1 is present, or
+#   - bootarg init_debug=<n> with n >= 4.
+#
+# It prints the permissions of the credential files, then a background job
+# dumps procd/ubusd state after 20 s. If procd is still stuck in STATE_UBUS
+# and the DSA ports exist, the same job brings up a temporary br-lan with
+# 192.168.1.1/24 so LAN can be tested without procd/netifd. It skips this
+# when getty/login or netifd is already running. An interactive root shell
+# is *not* started unless the separate bootarg g1425mb_shell=1 is present.
+
+g1425mb_diag_enabled() {
+	[ "$(board_name)" = "nokia,g1425-mb" ] || return 1
+
+	for arg in $(cat /proc/cmdline); do
+		case "$arg" in
+		g1425mb_diag=1)
+			return 0
+			;;
+		init_debug=*)
+			[ "${arg#init_debug=}" -ge 4 ] 2>/dev/null && return 0
+			;;
+		esac
+	done
+
+	return 1
+}
+
+g1425mb_dump_state() {
+	{
+		echo
+		echo "G1425DIAG: ===== state uptime=$(cat /proc/uptime) ====="
+		echo "G1425DIAG: ps:"
+		ps
+		echo "G1425DIAG: /proc/net/unix (ubus):"
+		grep ubus /proc/net/unix 2>/dev/null
+		echo "G1425DIAG: /var/run:"
+		ls -la /var/run /var/run/ubus 2>&1
+		echo "G1425DIAG: netdevs:"
+		ls /sys/class/net 2>&1
+		ip link 2>&1
+	} >> /dev/console 2>&1
+
+	for p in /proc/[0-9]*; do
+		pid=${p##*/}
+		cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+		case "$cmd" in
+		*/sbin/procd*|*/sbin/ubusd*|*procd*|*ubusd*)
+			{
+				echo "G1425DIAG: pid $pid comm=$(cat "$p/comm" 2>/dev/null) wchan=$(cat "$p/wchan" 2>/dev/null)"
+				echo "G1425DIAG:   cmd=$cmd"
+				echo "G1425DIAG:   status:"
+				grep -E 'State|Uid|Gid|Threads' "$p/status" 2>/dev/null
+				echo "G1425DIAG:   fd:"
+				ls -l "$p/fd" 2>&1 | head -20
+			} >> /dev/console 2>&1
+			;;
+		esac
+	done
+}
+
+g1425mb_lan_fallback() {
+	# Leave the network alone once procd has reached init: netifd or the
+	# console login script is then responsible for it. /tmp/.uci is
+	# created early by /etc/init.d/boot (S10boot) and is the most reliable
+	# "rcS has started" marker.
+	if [ -d /tmp/.uci ] ||
+	   grep -q "netifd" /proc/[0-9]*/comm 2>/dev/null ||
+	   grep -q "login.sh" /proc/[0-9]*/cmdline 2>/dev/null ||
+	   [ -e /sys/class/net/br-lan ]; then
+		echo "G1425DIAG: procd reached init/netifd, LAN fallback skipped" >> /dev/console
+		return 0
+	fi
+
+	case "$(ls /sys/class/net 2>/dev/null)" in
+	*lan1*)
+		;;
+	*)
+		echo "G1425DIAG: no DSA lan ports yet, LAN fallback skipped" >> /dev/console
+		return 0
+		;;
+	esac
+
+	echo "G1425DIAG: procd still stalled, temporary LAN 192.168.1.1/24" >> /dev/console
+	ip link set eth0 up 2>/dev/null
+	for p in lan1 lan2 lan3 lan4; do
+		ip link set "$p" up 2>/dev/null
+	done
+	brctl addbr br-lan 2>/dev/null
+	for p in lan1 lan2 lan3 lan4; do
+		brctl addif br-lan "$p" 2>/dev/null
+	done
+	ip link set br-lan up 2>/dev/null
+	ip addr add 192.168.1.1/24 dev br-lan 2>/dev/null
+	ip addr show br-lan >> /dev/console 2>&1
+}
+
+g1425mb_debug_shell() {
+	case " $(cat /proc/cmdline) " in
+	*" g1425mb_shell=1 "*) ;;
+	*) return 0 ;;
+	esac
+
+	[ "$(board_name)" = "nokia,g1425-mb" ] || return 0
+
+	if grep -q "login.sh" /proc/[0-9]*/cmdline 2>/dev/null; then
+		echo "G1425DIAG: login present, debug shell not started" >> /dev/console
+		return 0
+	fi
+
+	echo "G1425DIAG: starting debug shell on /dev/console" >> /dev/console
+	exec setsid -c /bin/sh -i < /dev/console > /dev/console 2>&1
+}
+
+g1425mb_diag() {
+	g1425mb_diag_enabled || return 0
+
+	{
+		echo "G1425DIAG: preinit diagnostics armed"
+		echo "G1425DIAG: credential file modes:"
+		ls -ld /etc/passwd /etc/group /etc/shadow /var /tmp /sbin/ubusd /lib/libubus.so.20261123 2>&1
+	} > /dev/console
+
+	(
+		sleep 20
+		g1425mb_dump_state
+		g1425mb_lan_fallback
+		sleep 5
+		g1425mb_debug_shell
+	) &
+}
+
+boot_hook_add preinit_main g1425mb_diag

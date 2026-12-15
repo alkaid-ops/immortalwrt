@@ -1,0 +1,15 @@
+#!/bin/sh
+# LED switch (GPIO34, KEY_LIGHTS_TOGGLE): toggle the "LED enable" GPIO.
+# green:led-enable is active-low, but sysfs brightness 1 always means
+# "LED on"; the gpio-leds driver applies the polarity.
+
+[ "$ACTION" = "released" ] || exit 0
+
+LED=/sys/class/leds/green:led-enable/brightness
+[ -w "$LED" ] || exit 0
+
+if [ "$(cat "$LED")" = "1" ]; then
+	echo 0 > "$LED"
+else
+	echo 1 > "$LED"
+fi

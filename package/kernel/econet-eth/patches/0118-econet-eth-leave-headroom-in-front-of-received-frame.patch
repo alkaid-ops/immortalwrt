@@ -1,0 +1,68 @@
+From: Sergey <onufriev.serg@gmail.com>
+Date: Sat, 14 Nov 2026 20:58:07 +0000
+Subject: [PATCH] econet-eth: leave headroom in front of received frames
+
+Point the DMA buffer 128 bytes into the page-pool fragment so mac80211
+does not have to reallocate and copy frames routed to Wi-Fi. This
+depends on the NET_IP_ALIGN change in 0100.
+
+Adapted to cjdelisle/econet_eth 3ba0abe3; 0118 context includes 0100.
+
+diff --git a/econet_qdma.c b/econet_qdma.c
+--- a/econet_qdma.c
++++ b/econet_qdma.c
+@@ -114,6 +114,14 @@
+ 	const struct en75_soc_data	*soc;
+ };
+ 
++/*
++ * Headroom left in front of every received frame. The QDMA writes frames to
++ * the start of the DMA buffer, so without it a forwarded frame has no room
++ * for the 802.11 header and the Wi-Fi TX descriptor, and mac80211 has to
++ * reallocate and copy every packet routed to a wireless interface.
++ */
++#define EN75_RX_HEADROOM	128
++
+ static void en75_fill_rx_queue(struct en75_q_rx *q, u32 end_i)
+ {
+ 	u32 ndesc = q->ndesc;
+@@ -134,8 +142,9 @@
+ 
+ 		WARN_ON_ONCE(e->dma_addr);
+ 		e->buf = page_address(page) + offset;
+-		e->dma_addr = page_pool_get_dma_addr(page) + offset;
+-		e->dma_len = SKB_WITH_OVERHEAD(q->buf_size);
++		e->dma_addr = page_pool_get_dma_addr(page) + offset +
++			      EN75_RX_HEADROOM;
++		e->dma_len = SKB_WITH_OVERHEAD(q->buf_size) - EN75_RX_HEADROOM;
+ 
+ 		WRITE_ONCE(pdesc->info, ((struct desc_info) {
+ 			.word = FIELD_PREP(DESC_INFO_PKT_LEN_MASK, e->dma_len)
+@@ -164,8 +173,7 @@
+ 
+ 	memcpy(&desc, &q->desc[cpu_i], sizeof(desc));
+ 
+-	dma_sync_single_for_cpu(q->qdma->dev, e->dma_addr,
+-				SKB_WITH_OVERHEAD(q->buf_size), dir);
++	dma_sync_single_for_cpu(q->qdma->dev, e->dma_addr, e->dma_len, dir);
+ 	
+ 	/* Not needed but a couple of WARN_ON_ONCE() check this later */
+ 	e->dma_addr = 0;
+@@ -174,7 +182,7 @@
+ 	WRITE_ONCE(q->desc[cpu_i].pkt_addr, 0);
+ 
+ 	len = get_desc_info_pkt_len(&desc.info);
+-	if (!len || len > SKB_WITH_OVERHEAD(q->buf_size))
++	if (!len || len > e->dma_len)
+ 		goto return_page;
+ 
+ 	if (WARN_ON_ONCE(is_desc_info_nls(&desc.info)))
+@@ -185,7 +193,7 @@
+ 		goto return_page;
+ 
+ 	/* see set_qregs_qcfg_rx_2b_offset() */
+-	skb_reserve(skb, NET_IP_ALIGN);
++	skb_reserve(skb, EN75_RX_HEADROOM + NET_IP_ALIGN);
+ 	__skb_put(skb, len);
+ 	skb_mark_for_recycle(skb);
+ 	skb->ip_summed = CHECKSUM_UNNECESSARY;

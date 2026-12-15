@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Mark the current slot-B boot as successful only when:
+#   - the board is Nokia G-1425-MB / persistent,
+#   - /overlay is mounted and writable,
+#   - the boot flag says active=1 curimg=1 (checked by the C helper).
+# The helper resolves flag/flagback by label and writes flagback first.
+# It does not depend on external field-decoder applets.
+
+set -eu
+
+: "${FLAG_WRITE:=/usr/sbin/g1425mb-flag-write}"
+: "${DEVICE_TREE_COMPAT:=/proc/device-tree/compatible}"
+: "${PROC_MOUNTS:=/proc/mounts}"
+: "${OVERLAY_DIR:=/overlay}"
+: "${G1425MB_LOG:=/tmp/g1425mb-boot-ok.log}"
+
+log() {
+	printf 'g1425mb-boot-ok: %s\n' "$*" >> "$G1425MB_LOG" 2>/dev/null || true
+}
+
+if ! grep -q 'nokia,g1425-mb' "$DEVICE_TREE_COMPAT" 2>/dev/null; then
+	log "skipped: not a Nokia G-1425-MB"
+	exit 0
+fi
+if ! grep -q " $OVERLAY_DIR " "$PROC_MOUNTS" 2>/dev/null; then
+	log "skipped: $OVERLAY_DIR is not mounted"
+	exit 0
+fi
+if ! : > "$OVERLAY_DIR/.g1425mb-bootok" 2>/dev/null; then
+	log "skipped: $OVERLAY_DIR is not writable"
+	exit 0
+fi
+
+# Optional watchdog visibility for the next test; no writes.
+if [ -r /sys/class/watchdog/watchdog0/state ]; then
+	log "watchdog state=$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null) timeout=$(cat /sys/class/watchdog/watchdog0/timeout 2>/dev/null)"
+fi
+
+if "$FLAG_WRITE" startok; then
+	log "startok request sent (active/curimg checked by helper)"
+else
+	rc=$?
+	log "flag-write startok failed rc=$rc"
+fi

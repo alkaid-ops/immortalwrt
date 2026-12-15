@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Per-unit WiFi calibration for the Nokia G-1425-MB persistent image.
+# Runs from preinit, before mt76 modules are loaded by S10boot.  The C
+# helper validates /etc/wifi_cal/{2g,5g}.bin, resolves wifi_cal by label,
+# compares the full 0x20000 block, and writes only when different.
+
+g1425mb_wifi_cal() {
+	local compat
+
+	[ -x /usr/sbin/g1425mb-wifi-cal ] || return 0
+	[ -r /proc/device-tree/compatible ] || return 0
+	compat="$(strings /proc/device-tree/compatible 2>/dev/null)"
+	case "$compat" in
+	*nokia,g1425-mb*) ;;
+	*) return 0 ;;
+	esac
+	/usr/sbin/g1425mb-wifi-cal
+}
+
+boot_hook_add preinit_main g1425mb_wifi_cal

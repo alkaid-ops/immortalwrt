@@ -1,0 +1,10 @@
+#!/bin/sh /etc/rc.common
+START=99
+USE_PROCD=1
+start_service() {
+	MTD=$(grep -E '"openwrt_data"' /proc/mtd | sed -e 's/^mtd\([0-9]*\):.*/\1/' | head -n1)
+	[ -n "$MTD" ] || return 0
+	ubiattach -m "$MTD" -d 1 2>/dev/null || true
+	mkdir -p /data
+	mount -t ubifs /dev/ubi1_0 /data 2>/dev/null || true
+}

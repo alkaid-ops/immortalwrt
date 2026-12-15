@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# One-command rollback to stock A: flag=active=0 curimg=0 startok=0 count=14.
+# The OpenWrt rootfs/overlay is left in slot B; only the slot selector changes.
+
+set -eu
+
+: "${FLAG_WRITE:=/usr/sbin/g1425mb-flag-write}"
+: "${REBOOT:=reboot}"
+
+"$FLAG_WRITE" a
+sync
+"$REBOOT"

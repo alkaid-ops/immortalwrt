@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Nokia G-1425-MB GPON, transmit-capable ONU variant. See g1425mb_onu.h.
+# include/ and xpon.h are copied from package g1425mb-gpon by Build/Prepare.
+ccflags-y += -I$(src)/include -include $(src)/onu-phy-rename.h
+
+obj-m += ux3320-onu.o
+obj-m += phy-airoha-xpon-onu.o
+obj-m += phy-airoha-xpon-en7528-onu.o
+obj-m += gpon-onu.o
+
+phy-airoha-xpon-onu-y := phy-xpon-core-onu.o
+phy-airoha-xpon-en7528-onu-y := phy-xpon-en7528-onu.o
+gpon-onu-y := gpon-onu-hw.o onu-ploam.o onu-ctl.o onu-identity.o

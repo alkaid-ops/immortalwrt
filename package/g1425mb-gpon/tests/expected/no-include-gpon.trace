@@ -1,0 +1,4 @@
+== trace
+== output
+g1425mb-gpon: @bin/lib/gpon.sh is missing (package g1425mb-gpon): nothing done
+== exit 1

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Ship /etc/init.d/g1425mb-fxs disabled. The image build links every
+# rc.common script into /etc/rc.d; undo that unless the owner has turned
+# the FXS stack on (the UCI option survives sysupgrade, rc.d does not).
+[ "$(uci -q get g1425mb-fxs.main.enabled)" = 1 ] || /etc/init.d/g1425mb-fxs disable
+exit 0

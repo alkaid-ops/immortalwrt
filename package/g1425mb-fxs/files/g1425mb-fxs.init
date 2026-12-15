@@ -1,0 +1,292 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Nokia G-1425-MB FXS port: load the EN75xx PCM/CSI + MaxLinear DXS stack.
+#
+# Off by default, three ways:
+#  - the FXS DT nodes (pcm@1fbd0000, spi@1fbd1000, dxs-fxs) ship with
+#    status = "disabled", so the drivers have nothing to bind to;
+#  - nothing autoloads these modules; only this script loads them;
+#  - this script does nothing unless g1425mb-fxs.main.enabled = 1, and
+#    it is not linked into /etc/rc.d unless that option is set
+#    (/etc/uci-defaults/90-g1425mb-fxs).
+#
+# "start" also stands back when g1425mb-voice.main.enabled = 1: the
+# phone service owns the stack then and loads it itself ("load voice")
+# with its boot-health and crash-loop guards. And like that service,
+# "start" loads nothing until the boot is marked healthy
+# (/tmp/g1425mb-boot-healthy, no /etc/g1425mb-commit-pending; on an image
+# without g1425mb-bootcount, 5 minutes of uptime): a kernel crash in the
+# stack before that counts as a failed boot. It never waits for it, so
+# at boot (START=94, before bootcount marks the boot) it normally loads
+# nothing; run "start" again later, or let g1425mb-voice own the stack.
+# The manual load, unload and info verbs are not gated.
+#
+# Procedure and risks: notes/research/fxs.md §8 in the port repository.
+# If the DT gives the DXS a reset-gpios property (GPIO2, shared with
+# dying gasp), loading drv_tapi_dxs drives GPIO2. That needs the owner's
+# sign-off; this script only reports it.
+
+START=94
+STOP=10
+
+EXTRA_COMMANDS="info load unload"
+EXTRA_HELP="	info	Show DT node status, firmware, loaded modules and DXS log lines
+	load [MODE]	Load the stack now in MODE (default: g1425mb-fxs.main.mode), even
+		with enabled=0. Manual bring-up only: never runs at boot.
+	unload	Unload the stack (same as stop)"
+
+# FW_DIR, FW_LIST (the DXS blobs), MODULES (load order; unloaded in
+# reverse), STATE_FILE and STATE_KEYS (the result of the last load, read
+# by the cortex.hw rpcd plugin for Settings > Phone), LINE_DEV (the line
+# device nodes): one file, shipped with this script (FXS_ENV: host tests)
+FXS_ENV=${FXS_ENV:-/usr/share/g1425mb-fxs/fxs.env}
+. "$FXS_ENV"
+DT=/proc/device-tree
+DT_PCM=$DT/pcm@1fbd0000
+DT_CSI=$DT/spi@1fbd1000
+DT_DXS=$DT/dxs-fxs
+DT_SLIC=$DT_CSI/slic@0
+
+# boot-health markers (g1425mb-bootcount, sysupgrade trial boot)
+BOOT_HEALTHY=/tmp/g1425mb-boot-healthy
+COMMIT_PENDING=/etc/g1425mb-commit-pending
+BOOTCOUNT=/etc/init.d/g1425mb-bootcount
+UPTIME=/proc/uptime
+# for messages: under rc.common $0 is /etc/rc.common, and $initscript
+# is /etc/rc.d/S94... at boot
+SELF=/etc/init.d/g1425mb-fxs
+DRV_DXS=/sys/bus/platform/drivers/en75xx-dxs-fxs
+
+log() {
+	logger -t g1425mb-fxs -s "$*"
+}
+
+dt_status() {
+	[ -d "$1" ] || { echo absent; return; }
+	[ -f "$1/status" ] || { echo okay; return; }
+	tr -d '\0' < "$1/status"
+}
+
+fw_files() {
+	cat "$FW_LIST" 2>/dev/null
+}
+
+# fw_file N: the Nth blob of FW_LIST (1: the DXS firmware, 2: the BBD
+# coefficients); fw_ok N: it is in FW_DIR and not empty
+fw_file() {
+	local i="$1"
+
+	set -- $(fw_files)
+	eval "echo \"\${$i}\""
+}
+
+fw_ok() {
+	local f
+
+	f=$(fw_file "$1")
+	[ -n "$f" ] && [ -s "$FW_DIR/$f" ]
+}
+
+# The same test as g1425mb-voice's run wrapper, minus its bootflag record
+# check: no trial boot pending, and bootcount's marker, or 5 minutes of
+# uptime on an image without g1425mb-bootcount.
+boot_healthy() {
+	[ -e "$COMMIT_PENDING" ] && return 1
+	[ -e "$BOOT_HEALTHY" ] && return 0
+	[ -x "$BOOTCOUNT" ] && return 1
+	[ "$(cut -d. -f1 "$UPTIME" 2>/dev/null)" -ge 300 ] 2>/dev/null
+}
+
+module_loaded() {
+	grep -q "^$(echo "$1" | tr - _) " /proc/modules
+}
+
+start() {
+	local enabled mode
+
+	config_load g1425mb-fxs
+	config_get_bool enabled main enabled 0
+	config_get mode main mode identify
+
+	if [ "$enabled" != 1 ]; then
+		log "disabled (g1425mb-fxs.main.enabled=0); not loading the FXS stack"
+		return 0
+	fi
+	if [ "$(uci -q get g1425mb-voice.main.enabled)" = 1 ]; then
+		log "g1425mb-voice is enabled and owns the FXS stack; not loading it here"
+		return 0
+	fi
+	if ! boot_healthy; then
+		log "boot not marked healthy yet (trial boot or bootcount pending); not loading the FXS stack. Run '$SELF start' once it is, or '$SELF load' by hand."
+		return 0
+	fi
+	do_load "$mode"
+}
+
+load() {
+	local mode="$1"
+
+	config_load g1425mb-fxs
+	[ -n "$mode" ] || config_get mode main mode identify
+	do_load "$mode"
+}
+
+unload() {
+	stop
+}
+
+# kernel log lines of the DXS bridge since the last "starting basic access test"
+dxs_log() {
+	dmesg | sed -n '/DXS [0-9]*: starting basic access test/,$p' | \
+		grep -e en75xx-dxs-fxs -e dxs-fxs -e duslicxs -e DXS
+}
+
+write_state() {
+	local mode="$1" result="$2" rom fw
+
+	rom=$(dxs_log | sed -n 's/.*DXS ROM: \(HW [^,]*\),.*/\1/p' | tail -n 1)
+	fw=$(dxs_log | sed -n 's/.*DXS firmware running: \(HW [^,]*\),.*/\1/p' | tail -n 1)
+	{
+		echo "mode=$mode"
+		echo "result=$result"
+		echo "time=$(date +%s)"
+		echo "rom=$rom"
+		echo "fw=$fw"
+		echo "last=$(dxs_log | tail -n 1 | sed 's/^\[[^]]*\] *//')"
+	} > "$STATE_FILE"
+}
+
+do_load() {
+	local mode="$1" n
+
+	case "$mode" in
+	identify|firmware|start|bbd|calibrate|voice) ;;
+	*)
+		log "invalid g1425mb-fxs.main.mode '$mode'"
+		return 1
+		;;
+	esac
+
+	for n in "$DT_PCM" "$DT_CSI" "$DT_DXS"; do
+		if [ "$(dt_status "$n")" != okay ]; then
+			log "${n#$DT/}: $(dt_status "$n"); this image has the FXS DT nodes disabled (built with G2425G_FXS_DT=0)."
+			return 1
+		fi
+	done
+
+	if [ "$mode" != identify ] && ! fw_ok 1; then
+		log "DXS firmware missing: mode $mode needs $FW_DIR/$(fw_file 1). Copy it from the stock slot A with g1425mb-dxs-extract (Settings > Phone button), or see the install guide, Phone port; only 'identify' works without it."
+		return 1
+	fi
+	case "$mode" in
+	bbd|calibrate|voice)
+		if ! fw_ok 2; then
+			log "DXS firmware missing: mode $mode needs $FW_DIR/$(fw_file 2) (README, Phone port)"
+			return 1
+		fi
+		;;
+	esac
+
+	if [ -e "$DT_SLIC/reset-gpios" ]; then
+		log "DT has reset-gpios for the DXS: drv_tapi_dxs will drive GPIO2"
+	else
+		log "DT has no reset-gpios: GPIO2 is left alone; the DXS must already be out of reset"
+	fi
+
+	log "loading the FXS stack, bring-up mode '$mode'"
+	for n in $MODULES; do
+		module_loaded "$n" && continue
+		case "$n" in
+		en75xx-slic-dxs) insmod "$n" bringup_mode="$mode" ;;
+		# The DXS sends capture with each sample's bytes swapped on
+		# top of the pair swap (fxs.md 9.5); needs en75xx-voip r5.
+		en75xx-pcm) insmod "$n" rx_byteswap=1 ;;
+		*) insmod "$n" ;;
+		esac || {
+			log "insmod $n failed; see dmesg"
+			write_state "$mode" insmod-failed
+			return 1
+		}
+	done
+	# A failed probe leaves the module loaded; the driver binding tells.
+	if ls "$DRV_DXS" 2>/dev/null | grep -q dxs-fxs; then
+		write_state "$mode" passed
+		log "stage '$mode' passed: $(dxs_log | grep -e 'test passed' -e 'DXS ROM' -e 'firmware running' | tail -n 1 | sed 's/^\[[^]]*\] *//')"
+	else
+		write_state "$mode" failed
+		log "stage '$mode' FAILED; see 'dmesg | grep -i -e dxs -e en75xx'. Unload with '$SELF unload' before retrying."
+		return 1
+	fi
+}
+
+# PIDs that hold an FXS line device open (Asterisk, en75xx-test, ...).
+fxs_users() {
+	local f p
+
+	for f in /proc/[0-9]*/fd/*; do
+		case "$(readlink "$f" 2>/dev/null)" in
+		"$LINE_DEV"*)
+			p=${f#/proc/}
+			echo "${p%%/*}"
+			;;
+		esac
+	done | sort -u
+}
+
+stop() {
+	local n rev= users
+
+	# Removing the bridge while a line is open crashes the kernel in the
+	# next poll() (2026-12-01, fxs.md 9.8). Wait briefly for a process
+	# that is exiting, then refuse.
+	n=0
+	users=$(fxs_users)
+	while [ -n "$users" ] && [ $n -lt 10 ]; do
+		sleep 1
+		n=$((n + 1))
+		users=$(fxs_users)
+	done
+	if [ -n "$users" ]; then
+		log "not unloading: $LINE_DEV* is open by PID $(echo $users) ($(for p in $users; do cat /proc/$p/comm 2>/dev/null; done | sort -u | tr '\n' ' ')); stop it first"
+		return 1
+	fi
+
+	for n in $MODULES; do
+		rev="$n $rev"
+	done
+	for n in $rev; do
+		module_loaded "$n" && rmmod "$n"
+	done
+	rm -f "$STATE_FILE"
+	return 0
+}
+
+info() {
+	local n f
+
+	config_load g1425mb-fxs
+	config_get n main enabled 0
+	echo "uci: enabled=$n mode=$(uci -q get g1425mb-fxs.main.mode)"
+	for n in "$DT_PCM" "$DT_CSI" "$DT_DXS"; do
+		echo "dt: ${n#$DT/}: $(dt_status "$n")"
+	done
+	if [ -e "$DT_SLIC/reset-gpios" ]; then
+		echo "dt: slic@0 has reset-gpios (GPIO2 will be driven)"
+	else
+		echo "dt: slic@0 has no reset-gpios"
+	fi
+	for f in $(fw_files); do
+		if [ -s "$FW_DIR/$f" ]; then
+			echo "fw: $f $(sha256sum "$FW_DIR/$f" | cut -d' ' -f1)"
+		else
+			echo "fw: $f missing"
+		fi
+	done
+	for n in $MODULES; do
+		module_loaded "$n" && echo "mod: $n loaded" || echo "mod: $n not loaded"
+	done
+	ls "$LINE_DEV"* 2>/dev/null
+	[ -f "$STATE_FILE" ] && sed 's/^/state: /' "$STATE_FILE"
+	dmesg | grep -i -e dxs -e en75xx -e tapi | tail -n 20
+}

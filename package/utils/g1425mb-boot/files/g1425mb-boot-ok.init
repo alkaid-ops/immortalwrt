@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: MIT
+
+START=99
+STOP=01
+
+boot() {
+	/usr/sbin/g1425mb-boot-ok
+}

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Nokia G-1425-MB GPON, receive-only build. See g1425mb_rx_only.h.
+ccflags-y += -I$(src)/include \
+	-DCONFIG_OPTICAL_FRONTEND_MODULE=1 \
+	-DCONFIG_OPTICAL_FRONTEND_HWMON_MODULE=1
+
+obj-m += i2c-en7528-sif.o
+obj-m += optical_frontend.o
+obj-m += ux3320.o
+obj-m += phy-airoha-xpon.o
+obj-m += phy-airoha-xpon-en7528.o
+obj-m += gpon-rxmon.o
+
+optical_frontend-y := optical-core.o optical-hwmon.o
+phy-airoha-xpon-y := phy-xpon-core.o
+phy-airoha-xpon-en7528-y := phy-xpon-en7528.o

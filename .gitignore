@@ -35,3 +35,11 @@ git-src
 .cproject
 .ccache
 .vscode*
+
+# G-1425-MB local build convenience (not part of the device port)
+/local-source-overrides.md
+/dl.sha256
+
+# G-1425-MB private per-unit firmware/calibration blobs (never commit)
+/package/g1425mb-dxs-firmware/files/airoha-voice/*.bin
+/package/utils/g1425mb-wifi/files/etc/wifi_cal/*.bin

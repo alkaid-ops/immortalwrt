@@ -1,0 +1,11 @@
+#!/bin/sh
+# WLAN button (GPIO32, KEY_WLAN): toggle all radios on release.
+# Do not override reset; base-files already handles it.
+
+[ "$ACTION" = "released" ] || exit 0
+
+if ubus call network.wireless status 2>/dev/null | grep -q '"up": true'; then
+	wifi down
+else
+	wifi up
+fi

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Tells omcid the state of the WAN for the vendor "ONT customized alarm"
+# (ME 0xFF2C): up, down, or auth (PPPoE authentication refused). Writes
+# one word to the daemon's state directory (tmpfs) and nothing else.
+
+[ "$INTERFACE" = wan ] || exit 0
+STATE=/var/run/g1425mb-omci
+[ -d "$STATE" ] || exit 0
+
+case "$ACTION" in
+ifup)
+	st=up
+	;;
+ifdown|ifup-failed)
+	st=down
+	# netifd's ppp.sh error codes 11/19: authentication failed
+	if ubus call network.interface.wan status 2>/dev/null |
+		jsonfilter -e '@.errors[*].code' 2>/dev/null | grep -q 'AUTH'; then
+		st=auth
+	fi
+	;;
+*)
+	exit 0
+	;;
+esac
+echo "$st" > "$STATE/wan.new" && mv -f "$STATE/wan.new" "$STATE/wan"

@@ -1,0 +1,21 @@
+== trace
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+== output
+== laser
+GPIO16 TX_DISABLE: output, driven high (laser off)
+ gpio-16  (                    |tx-disable          ) out hi
+UX3320 sees TX_DISABLE asserted (A2 0x6e bit 7)
+UX3320 soft TX disable on (A2 0x6e bit 6)
+== optics
+driver=ux3320 0.1-rx
+chip_id=UX3320S0
+soft_tx_disable=1
+tx_disable_pin=1
+tx_enabled=0
+bias_ua=0
+tx_power_nw=0
+== gpon-rxmon
+(gpon-rxmon not loaded)
+== exit 0

@@ -1,0 +1,59 @@
+== trace
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-step: insmod i2c-en7528-sif 
+insmod i2c-en7528-sif 
+gpon-step: insmod optical_frontend 
+insmod optical_frontend 
+gpon-step: insmod ux3320 
+insmod ux3320 
+gpon-step: laser-off check
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+logger -t g1425mb-fibre optics receive init from @tmp/rxinit
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-step: ux3320 rx_init batch bank6.txt (1 registers)
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-step: ux3320 rx_init batch bank3.txt (1 registers)
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+modprobe g1425mb-omci
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-onu-step: rmmod ux3320
+rmmod ux3320
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-onu-step: insmod ux3320-onu 
+insmod ux3320-onu 
+gpon-onu-step: insmod phy-airoha-xpon-onu pon_pinmux=1
+insmod phy-airoha-xpon-onu pon_pinmux=1
+gpon-onu-step: insmod phy-airoha-xpon-en7528-onu 
+insmod phy-airoha-xpon-en7528-onu 
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-onu-step: insmod gpon-onu 
+insmod gpon-onu 
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+gpon-onu-step: disarm
+devmem 0x1fbf0220 32
+devmem 0x1fbf0214 32
+devmem 0x1fbf0204 32
+logger -t g1425mb-fibre ONU identity: ri
+ip link set pon0 up
+omci running
+logger -t g1425mb-fibre ONU halted: test; laser off until the service restarts
+== output
+== exit 0

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# Fake uci(1) for the uci-defaults host test: the configs are one JSON file,
+# $FAKE_UCI ({ config: [ [ section, type, { option: value | [ values ] } ] ] }).
+# get, set, add_list, delete, rename, show, commit (a no-op: no staging).
+import json, os, sys
+
+path = os.environ['FAKE_UCI']
+db = json.load(open(path))
+args = [a for a in sys.argv[1:] if a != '-q']
+cmd, rest = args[0], args[1:]
+
+def find(conf, sec):
+    for s in db.get(conf, []):
+        if s[0] == sec:
+            return s
+    return None
+
+def q(v):
+    return "'" + v + "'"
+
+def save():
+    json.dump(db, open(path, 'w'), indent=1)
+
+if cmd == 'commit':
+    sys.exit(0)
+if cmd == 'show':
+    for conf in ([rest[0]] if rest else sorted(db)):
+        for name, typ, opts in db.get(conf, []):
+            print(f'{conf}.{name}={typ}')
+            for k, v in opts.items():
+                print(f'{conf}.{name}.{k}=' + (' '.join(q(x) for x in v) if isinstance(v, list) else q(v)))
+    sys.exit(0)
+
+key, _, val = rest[0].partition('=')
+parts = key.split('.')
+conf, sec = parts[0], parts[1]
+opt = parts[2] if len(parts) > 2 else None
+s = find(conf, sec)
+
+if cmd == 'get':
+    if not s:
+        sys.exit(1)
+    if opt is None:
+        print(s[1]); sys.exit(0)
+    if opt not in s[2]:
+        sys.exit(1)
+    v = s[2][opt]
+    print(' '.join(v) if isinstance(v, list) else v)
+elif cmd == 'set':
+    if opt is None:
+        if s: s[1] = val
+        else: db.setdefault(conf, []).append([sec, val, {}])
+    elif not s:
+        sys.exit(1)
+    else:
+        s[2][opt] = val
+    save()
+elif cmd == 'add_list':
+    if not s:
+        sys.exit(1)
+    cur = s[2].get(opt, [])
+    s[2][opt] = (cur if isinstance(cur, list) else [cur]) + [val]
+    save()
+elif cmd == 'delete':
+    if not s:
+        sys.exit(1)
+    if opt is None:
+        db[conf].remove(s)
+    elif opt in s[2]:
+        del s[2][opt]
+    else:
+        sys.exit(1)
+    save()
+elif cmd == 'rename':
+    if not s:
+        sys.exit(1)
+    s[0] = val
+    save()
+else:
+    sys.exit(f'fake uci: {cmd} not supported')

@@ -1,9 +1,10 @@
 # ImmortalWrt 25.12 Nokia G-1425-MB port notes
 
-Branch: `g1425mb/immortalwrt-25.12-port` (WIP, separate from the clean
-`g1425mb/immortalwrt-25.12` branch)
+Branch: `g1425mb/immortalwrt-25.12-port` (WIP, pushed; ff-only merged
+into `g1425mb/immortalwrt-25.12`)
 Base: ImmortalWrt `v25.12.2` (`4fc16f2`), kernel 6.12.103
 Target: `econet/en7528`, device `nokia_g1425-mb-single-a`
+Tag: `g1425mb-immortalwrt-25.12-prehw-20261216` (pre-hardware-verification)
 
 The device support, packages and kernel patches are ported from the
 OpenWrt 25.12 WIP branch `g1425mb/openwrt-25.12-port2`. That branch adds
@@ -110,38 +111,61 @@ for a build host with normal access to the official mirrors.
 
 Kernel 6.12.103 compiled successfully (`vmlinux` and
 `arch/mips/boot/vmlinuz.bin`). The final kernel `.config` contains
-`CONFIG_PINCTRL_AIROHA=y`, `CONFIG_PINCTRL_AIROHA_EN7528=y` and
-`CONFIG_AIROHA_WATCHDOG=y`. `System.map` contains
+`CONFIG_PCIE_MEDIATEK=y`, `CONFIG_PINCTRL_AIROHA=y`,
+`CONFIG_PINCTRL_AIROHA_EN7528=y` and `CONFIG_AIROHA_WATCHDOG=y`.
+`System.map` contains `pcie_retrain_link`,
 `pinmux_generic_add_pinfunction`, `airoha_pinctrl_probe`,
 `airoha_pinmux_set_mux` and `airoha_wdt_probe`; the `vmlinux` string
-table contains `pinctrl-airoha-en7528`, `econet,en7528-pinctrl` and
-`airoha,en7581-wdt`.
+table contains `link retrained, speed %s` and
+`failed to retrain port`.
 
-`make world -j24` completed with `rc=0`: toolchain, kernel, all
-selected packages, package/install, image generation and checksums
-finished. The project did **not** have a pre-existing `dl` cache; the
-OpenWrt 25.12 cache and temporary package sources were reused as
-described below.
+`make world -j24` completed with `rc=0` on 2026-12-16: toolchain,
+kernel, all selected packages, package/install, image generation and
+checksums finished. Log:
+`/tmp/opencode/immortalwrt-25.12-world.log`.
 
-Final single-A artifacts (2026-12-15):
+Final single-A artifacts (2026-12-16, local private build):
 
 ```text
-immortalwrt-econet-en7528-nokia_g1425-mb-single-a-kernel.bin
-  6d5190cd053b7fd8a894e69c981e93c2cfda90df7fbdbac171694dad63bca3cc
-immortalwrt-econet-en7528-nokia_g1425-mb-single-a-squashfs-slot_a_install.bin
-  fc4a8da0fcddbad009e21a5e0200156f5b268a1421da94bfcdc7bd1a130e10f8
-immortalwrt-econet-en7528-nokia_g1425-mb-single-a-squashfs-sysupgrade.bin
-  30cacbaa65c1414d8eaa60527eadd03c98cd0701cc6e9e5b7a9e54be01aebf31
-immortalwrt-econet-en7528-nokia_g1425-mb-single-a-squashfs-ubi.bin
-  eee3874d30ead3891710be5e6d9498d717028a4fd82095667bf0843ce10261de
-manifest
-  cb5b8b07b543f6e103ac5e89a47b97ede72d5bf0cac7f506ed9ec3ec0c2acb2f
+kernel.bin (3429299)
+  68866a1c9a06011b29919ccf8f54a2cbfb257ce2f00e75d826d5d12133e45fde
+squashfs-slot_a_install.bin (12451840)
+  07921b371adbc1cd19d0f5e351fa14d88963bed1f837a8de15e8d6438ec871c6
+squashfs-sysupgrade.bin (10332449)
+  9cbd5db94f9e3539271e5178f9b5ecdf8b5cb878a9528bdf8d4b842eddf1352f
+squashfs-ubi.bin (8126464)
+  5afb0f544e09ffd6197fa4f842b315a7153e7d7495d8d70b340d68ee04986625
+manifest (6472)
+  164fc35e4a4ee74f2324e212acdbdee1875af131294571cbfc6c4150c27d53f2
 ```
 
 The single-A kernel image starts with `HDR3`; the UBI image is a valid
 8 MiB `UBI#` volume. The manifest contains the `g1425mb-*`,
-`en75xx-*`, `kmod-g1425mb-*` packages and no
-`wifi_cal`/`DXS_*` blobs.
+`en75xx-*` and `kmod-g1425mb-*` packages. **This local build contains
+private per-unit blobs**: `root-econet/lib/firmware/airoha-voice/` has
+`DXS_FW.bin` (20168 bytes) and `DXS_BBD_IBB12.bin` (498 bytes);
+`root-econet/etc/wifi_cal/` has `2g.bin` (512 bytes) and `5g.bin`
+(1536 bytes). The same files are present in the squashfs inside
+`squashfs-ubi.bin` and `squashfs-sysupgrade.bin`, and
+`slot_a_install.bin` is the HDR3 kernel plus that same `ubi.bin`.
+The blobs are never committed. **Do not redistribute this image.**
+
+Sandbox note: the local build used the OpenWrt 25.12 `firewall4`
+package without ImmortalWrt's `001-firewall4-add-support-for-fullcone-nat.patch`,
+because that patch does not apply to the source version reachable in
+this sandbox. The committed branch still carries the ImmortalWrt
+package; only this local image lacks the fullcone firewall extension.
+
+## 4a. PCIe Gen2 retrain
+
+`041-pci-mediatek-add-en7528.patch` includes the Gen2 retrain quirk.
+6.12 already provides `pcie_retrain_link()` and the `rwsem_read` guard,
+so the 6.18 `MTK_PCIE_RETRAIN` path is applied here as well. The patch
+also relaxes the `PCIE_MEDIATEK` Kconfig dependency to `ECONET`; without
+that 6.12 `oldconfig` drops the host driver. `pcie-mediatek.o` contains
+the retrain strings and a call relocation from `mtk_pcie_probe` to
+`pcie_retrain_link`; `vmlinux`/`System.map` confirm the link. Runtime
+Gen1/Gen2 speed remains to be measured on hardware.
 
 ## 5. Remaining hardware validation
 

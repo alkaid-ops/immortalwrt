@@ -157,6 +157,27 @@ write_state() {
 	} > "$STATE_FILE"
 }
 
+# The DXS Voip.Reset pin is GPIO2 (controller-relative). A cold boot
+# leaves the SLIC out of reset, but a warm reboot does not, and the
+# basic access test then fails with -EIO. Pulse the line before loading
+# unless the DT already gives the driver a reset-gpios property.
+reset_dxs_gpio() {
+	local base gpio
+
+	[ -e "$DT_SLIC/reset-gpios" ] && return 0
+	base=$(cat /sys/class/gpio/gpiochip*/base 2>/dev/null | head -n 1)
+	[ -n "$base" ] || return 0
+	gpio=$((base + 2))
+	log "pulsing DXS reset on GPIO $gpio"
+	echo "$gpio" > /sys/class/gpio/export 2>/dev/null
+	echo out > "/sys/class/gpio/gpio$gpio/direction" 2>/dev/null || true
+	echo 0 > "/sys/class/gpio/gpio$gpio/value" 2>/dev/null || true
+	sleep 1
+	echo 1 > "/sys/class/gpio/gpio$gpio/value" 2>/dev/null || true
+	sleep 1
+	echo "$gpio" > /sys/class/gpio/unexport 2>/dev/null || true
+}
+
 do_load() {
 	local mode="$1" n
 
@@ -191,7 +212,7 @@ do_load() {
 	if [ -e "$DT_SLIC/reset-gpios" ]; then
 		log "DT has reset-gpios for the DXS: drv_tapi_dxs will drive GPIO2"
 	else
-		log "DT has no reset-gpios: GPIO2 is left alone; the DXS must already be out of reset"
+		reset_dxs_gpio
 	fi
 
 	log "loading the FXS stack, bring-up mode '$mode'"

@@ -40,9 +40,11 @@ define Build/Compile
 endef
 
 define Package/g1425mb-defaults/install
-	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_DIR) $(1)/etc/uci-defaults $(1)/etc/profile.d
 	$(INSTALL_BIN) ./files/99-g1425mb-root-password \
 		$(1)/etc/uci-defaults/99-g1425mb-root-password
+	$(INSTALL_DATA) ./files/99-g1425mb-default-password.sh \
+		$(1)/etc/profile.d/99-g1425mb-default-password.sh
 endef
 
 $(eval $(call BuildPackage,g1425mb-defaults))

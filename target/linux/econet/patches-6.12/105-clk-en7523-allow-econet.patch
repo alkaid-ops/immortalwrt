@@ -1,0 +1,25 @@
+From: OpenWrt G-1425-MB port
+Subject: [PATCH] clk: en7523: allow building on the EcoNet MIPS target
+
+The EcoNet target uses CONFIG_ECONET, not ARCH_AIROHA, so
+CONFIG_COMMON_CLK_EN7523 is not offered and oldconfig silently drops
+it. Without the clock driver the PCIe controller and the Airoha watchdog
+cannot get their clocks and stay deferred:
+
+  mtk-pcie ...: failed to get sys_ck0 clock
+  airoha-wdt: failed to enable bus clock
+
+Allow ECONET to select the driver.
+
+--- a/drivers/clk/Kconfig
++++ b/drivers/clk/Kconfig
+@@ -212,8 +212,8 @@ config COMMON_CLK_EN7523
+ 	bool "Clock driver for Airoha EN7523 SoC system clocks"
+ 	depends on OF
+-	depends on ARCH_AIROHA || COMPILE_TEST
+-	default ARCH_AIROHA
++	depends on ARCH_AIROHA || ECONET || COMPILE_TEST
++	default ARCH_AIROHA || ECONET
+ 	help
+ 	  This driver provides the fixed clocks and gates present on Airoha
+ 	  ARM silicon.

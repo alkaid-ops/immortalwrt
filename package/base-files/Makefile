@@ -229,6 +229,7 @@ endif
 	$(LN) /tmp/resolv.conf /tmp/TZ /tmp/localtime $(1)/etc/
 
 	chmod 0600 $(1)/etc/shadow
+	chmod 0644 $(1)/etc/passwd $(1)/etc/group
 	chmod 1777 $(1)/tmp
 
 	$(call ImageConfigOptions,$(1))

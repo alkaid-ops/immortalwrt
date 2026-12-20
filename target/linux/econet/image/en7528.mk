@@ -182,6 +182,9 @@ define Device/nokia_g1425-mb-single-a
     kmod-g1425mb-sif-i2c kmod-g1425mb-optics kmod-g1425mb-pon-phy \
     kmod-g1425mb-gpon-rxmon g1425mb-gpon kmod-g1425mb-omci g1425mb-omci \
     g1425mb-gpon-onu \
-    g1425mb-fxs g1425mb-dxs-firmware en75xx-fxs-bench-test
+    g1425mb-fxs g1425mb-dxs-firmware en75xx-fxs-bench-test \
+    asterisk asterisk-pjsip asterisk-res-rtp-asterisk \
+    asterisk-codec-ulaw asterisk-codec-alaw asterisk-bridge-simple \
+    asterisk-res-timing-timerfd asterisk-chan-en75xx g1425mb-voip
 endef
 TARGET_DEVICES += nokia_g1425-mb-single-a

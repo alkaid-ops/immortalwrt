@@ -1,0 +1,18 @@
+#!/bin/sh
+# First boot: enable FXS voice mode, install a minimal Asterisk dialplan,
+# and start the glue service at boot.
+uci set g1425mb-fxs.main.enabled='1'
+uci set g1425mb-fxs.main.mode='voice'
+uci set asterisk.general.enabled='1'
+uci commit g1425mb-fxs
+uci commit asterisk
+
+[ -f /usr/share/g1425mb-voip/extensions.conf ] && \
+	cp /usr/share/g1425mb-voip/extensions.conf /etc/asterisk/extensions.conf
+[ -f /usr/share/g1425mb-voip/pjsip.conf ] && \
+	cp /usr/share/g1425mb-voip/pjsip.conf /etc/asterisk/pjsip.conf
+[ -f /etc/asterisk/indications.conf ] && \
+	sed -i 's/^[[:space:]]*country[[:space:]]*=.*/country=cn/' /etc/asterisk/indications.conf
+
+/etc/init.d/g1425mb-voip enable
+exit 0

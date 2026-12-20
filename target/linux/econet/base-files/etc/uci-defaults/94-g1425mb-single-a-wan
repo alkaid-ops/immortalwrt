@@ -53,7 +53,7 @@ uci -q set network.wan.proto='dhcp'
 uci -q set network.wan.peerdns='1'
 uci -q set network.wan.ipv6='0'
 
-# Allow router-host web (80/443) from WAN. No SSH rule is added here.
+# Allow router-host web (80/443) from WAN.
 uci -q delete firewall.allow_web_wan
 uci -q set firewall.allow_web_wan=rule
 uci -q set firewall.allow_web_wan.name='Allow-Web-WAN'
@@ -61,6 +61,18 @@ uci -q set firewall.allow_web_wan.src='wan'
 uci -q set firewall.allow_web_wan.proto='tcp'
 uci -q set firewall.allow_web_wan.dest_port='80 443'
 uci -q set firewall.allow_web_wan.target='ACCEPT'
+
+# Allow SSH from the management host on the upstream LAN. The address is
+# the workstation that flashes and debugs the board; change or delete this
+# rule if the upstream DHCP pool hands out a different address.
+uci -q delete firewall.allow_ssh_admin_wan
+uci -q set firewall.allow_ssh_admin_wan=rule
+uci -q set firewall.allow_ssh_admin_wan.name='Allow-SSH-Admin-WAN'
+uci -q set firewall.allow_ssh_admin_wan.src='wan'
+uci -q set firewall.allow_ssh_admin_wan.proto='tcp'
+uci -q set firewall.allow_ssh_admin_wan.dest_port='22'
+uci -q set firewall.allow_ssh_admin_wan.src_ip='192.168.31.132'
+uci -q set firewall.allow_ssh_admin_wan.target='ACCEPT'
 
 # The physical LAN4 LED now indicates the WAN port. Only retarget an
 # existing section; never create an empty one.

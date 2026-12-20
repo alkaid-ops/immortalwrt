@@ -22,7 +22,12 @@
 # leaves rc=0 even when a module fails, so also check /sys/module/econet_eth.
 
 g1425mb_load_econet_eth() {
-	[ "$(board_name)" = "nokia,g1425-mb" ] || return 0
+	# The single-A image shares the persistent DTS compatible, so accept
+	# both names here. Other econet boards keep the old behaviour.
+	case "$(board_name)" in
+	nokia,g1425-mb|nokia,g1425-mb-persistent) ;;
+	*) return 0 ;;
+	esac
 
 	if [ ! -e "/lib/modules/$(uname -r)/econet-eth.ko" ]; then
 		echo "g1425mb: econet-eth.ko not present, early load skipped" > /dev/console

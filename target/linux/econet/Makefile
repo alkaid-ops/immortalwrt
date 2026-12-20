@@ -20,6 +20,9 @@ endef
 include $(INCLUDE_DIR)/target.mk
 
 # nand-utils is used by base-files/sbin/en75_chboot
-DEFAULT_PACKAGES += nand-utils
+# econet-eth provides the gmac0 netdev which is the DSA conduit for the
+# built-in MT7530 switch; without it no lan*/wan* netdevs appear.
+DEFAULT_PACKAGES += nand-utils \
+	kmod-econet-eth
 
 $(eval $(call BuildTarget))

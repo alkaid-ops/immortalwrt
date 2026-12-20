@@ -9,7 +9,22 @@ start() {
 	# Let the system settle; the DXS stack takes a few seconds.
 	sleep 15
 	/etc/init.d/g1425mb-fxs load voice
+
+	# DXS firmware load and calibration are asynchronous. Wait for the
+	# FXS character device before Asterisk tries to open it.
+	i=0
+	while [ ! -e /dev/en75xx-fxs0 ]; do
+		i=$((i + 1))
+		[ "$i" -ge 30 ] && break
+		sleep 1
+	done
+
 	/etc/init.d/asterisk start
+
+	# chan_en75xx can lose the race with the device registration at
+	# Asterisk startup. Reloading an already loaded module is harmless.
+	sleep 2
+	asterisk -rx "module load chan_en75xx.so" >/dev/null 2>&1
 }
 
 stop() {

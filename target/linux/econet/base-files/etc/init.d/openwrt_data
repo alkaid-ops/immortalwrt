@@ -5,6 +5,16 @@ start_service() {
 	MTD=$(grep -E '"openwrt_data"' /proc/mtd | sed -e 's/^mtd\([0-9]*\):.*/\1/' | head -n1)
 	[ -n "$MTD" ] || return 0
 	ubiattach -m "$MTD" -d 1 2>/dev/null || true
+	# Fresh stock->OpenWrt migration leaves mtd11 erased (no UBI volume
+	# table).  Format it and create the data volume on first boot.
+	if [ ! -e /dev/ubi1_0 ]; then
+		# ubiformat prints one progress line per eraseblock; redirect
+		# stdout as well, otherwise the procd pipe fills and hangs boot.
+		ubidetach -d 1 >/dev/null 2>&1 || true
+		ubiformat "/dev/mtd$MTD" -y -q >/dev/null 2>&1 || true
+		ubiattach -m "$MTD" -d 1 >/dev/null 2>&1 || true
+		ubimkvol /dev/ubi1 -n 0 -N data -m >/dev/null 2>&1 || true
+	fi
 	mkdir -p /data
 	mount -t ubifs /dev/ubi1_0 /data 2>/dev/null || true
 }

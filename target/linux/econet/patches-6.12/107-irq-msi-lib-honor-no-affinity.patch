@@ -1,0 +1,28 @@
+From: OpenWrt G-1425-MB port
+Subject: [PATCH] irqchip/irq-msi-lib: honor MSI_FLAG_NO_AFFINITY
+
+6.12.103 unconditionally installs msi_domain_set_affinity() as the
+device MSI chip affinity callback. The MTK PCIe MSI parent sets
+MSI_FLAG_NO_AFFINITY because all MSI vectors are muxed behind one
+interrupt. msi_domain_set_affinity() then dereferences the missing
+parent callback:
+
+  mt7615e 0001:01:00.0: enabling device (0000 -> 0002)
+  epc == 00000000, ra == msi_domain_set_affinity+0x40
+  Kernel panic
+
+Backport the 6.12.121/6.18 guard: only install the generic callback
+when the domain has not declared that affinity is unsupported.
+--- a/drivers/irqchip/irq-msi-lib.c
++++ b/drivers/irqchip/irq-msi-lib.c
+@@ -105,7 +105,9 @@
+ 	 * device MSI domain aside of mask/unmask which is provided e.g. by
+ 	 * PCI/MSI device domains.
+ 	 */
+-	info->chip->irq_set_affinity	= msi_domain_set_affinity;
++	if (!info->chip->irq_set_affinity &&
++	    !(info->flags & MSI_FLAG_NO_AFFINITY))
++		info->chip->irq_set_affinity = msi_domain_set_affinity;
+ 	return true;
+ }
+ EXPORT_SYMBOL_GPL(msi_lib_init_dev_msi_info);

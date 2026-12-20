@@ -186,6 +186,6 @@ define Device/nokia_g1425-mb-single-a
     asterisk asterisk-pjsip asterisk-res-rtp-asterisk \
     asterisk-codec-ulaw asterisk-codec-alaw asterisk-bridge-simple \
     asterisk-res-timing-timerfd asterisk-chan-en75xx g1425mb-voip \
-    g1425mb-leds
+    g1425mb-leds g1425mb-defaults
 endef
 TARGET_DEVICES += nokia_g1425-mb-single-a

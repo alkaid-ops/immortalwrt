@@ -153,6 +153,10 @@ define Device/nokia_g1425-mb-single-a
   DEVICE_VARIANT := SingleA
   # DEVICE_VARIANT is internal; the user-visible model comes from the single-A DTS model.
   DEVICE_DTS := en7528_nokia_g1425-mb-single-a
+  # The single-A DTS keeps the persistent compatible so board.d/network
+  # and other userspace defaults stay shared.  The image metadata must
+  # therefore accept both names; platform.sh verifies the actual layout.
+  SUPPORTED_DEVICES := nokia,g1425-mb-single-a nokia,g1425-mb-persistent
   TRX_LOADADDR := 0x80002000
   HDR3_BOARD := 3FE49218KJJJ02
 

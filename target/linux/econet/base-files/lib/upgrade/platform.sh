@@ -1,3 +1,12 @@
+# Single-A layout has kernel_a + ubi_a + openwrt_data.  The DTS compatible
+# (and therefore board_name) is shared with the persistent profile, so
+# detect the layout from /proc/mtd instead of the board name.
+single_a_layout() {
+	grep -q '"kernel_a"' /proc/mtd 2>/dev/null &&
+	grep -q '"ubi_a"' /proc/mtd 2>/dev/null &&
+	grep -q '"openwrt_data"' /proc/mtd 2>/dev/null
+}
+
 platform_check_image() {
 	local board=$(board_name)
 
@@ -11,13 +20,15 @@ platform_check_image() {
 		;;
 	nokia,g1425-mb|\
 	nokia,g1425-mb-persistent)
-		# This board keeps the kernel in a separate MTD partition and the
-		# rootfs in UBI (kernel_b + ubi_b). OpenWrt's generic nand_do_upgrade
-		# expects the kernel as a UBI volume and would rewrite/destroy the
-		# running UBI rootfs. Refuse the unsafe path explicitly.
-		echo "ERROR: $board cannot be sysupgraded from the running slot-B system." >&2
-		echo "Use the stock A /dev/mtd15 install procedure (docs/17-persistent-install.md)." >&2
-		return 1
+		if ! single_a_layout; then
+			echo "ERROR: $board is not running the single-A layout; refusing sysupgrade." >&2
+			echo "Use slot_a_install.bin / U-Boot for the persistent layout." >&2
+			return 1
+		fi
+		# The image tar is named for the single-a profile even though the
+		# running board_name is shared with the persistent profile.
+		nand_do_platform_check "nokia,g1425-mb-single-a" "$1"
+		return $?
 		;;
 	esac
 
@@ -38,8 +49,14 @@ platform_do_upgrade() {
 		;;
 	nokia,g1425-mb|\
 	nokia,g1425-mb-persistent)
-		echo "ERROR: refusing slot-B sysupgrade; use stock A /dev/mtd15 installer." >&2
-		return 1
+		if ! single_a_layout; then
+			echo "ERROR: refusing sysupgrade on non-single-A layout." >&2
+			return 1
+		fi
+		CI_KERNPART="kernel_a"
+		CI_UBIPART="ubi_a"
+		CI_ROOTPART="rootfs"
+		nand_do_upgrade "$1"
 		;;
 	esac
 }

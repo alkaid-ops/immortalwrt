@@ -22,9 +22,13 @@ start() {
 	/etc/init.d/asterisk start
 
 	# chan_en75xx can lose the race with the device registration at
-	# Asterisk startup. Reloading an already loaded module is harmless.
+	# Asterisk startup. Load it only if it is not already running, to
+	# avoid the "already loaded" warning on a clean boot.
 	sleep 2
-	asterisk -rx "module load chan_en75xx.so" >/dev/null 2>&1
+	if ! asterisk -rx "module show like chan_en75xx" 2>/dev/null | \
+	     grep -qE 'chan_en75xx\.so.*[0-9][[:space:]]+Running[[:space:]]'; then
+		asterisk -rx "module load chan_en75xx.so" >/dev/null 2>&1
+	fi
 }
 
 stop() {

@@ -15,4 +15,8 @@ uci commit asterisk
 	sed -i 's/^[[:space:]]*country[[:space:]]*=.*/country=cn/' /etc/asterisk/indications.conf
 
 /etc/init.d/g1425mb-voip enable
+# Let g1425mb-voip own the Asterisk start after the FXS device exists.
+# The standalone S99asterisk would otherwise start first and the channel
+# driver would fail on the missing /dev/en75xx-fxs0.
+/etc/init.d/asterisk disable
 exit 0

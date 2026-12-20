@@ -185,6 +185,7 @@ define Device/nokia_g1425-mb-single-a
     g1425mb-fxs g1425mb-dxs-firmware en75xx-fxs-bench-test \
     asterisk asterisk-pjsip asterisk-res-rtp-asterisk \
     asterisk-codec-ulaw asterisk-codec-alaw asterisk-bridge-simple \
-    asterisk-res-timing-timerfd asterisk-chan-en75xx g1425mb-voip
+    asterisk-res-timing-timerfd asterisk-chan-en75xx g1425mb-voip \
+    g1425mb-leds
 endef
 TARGET_DEVICES += nokia_g1425-mb-single-a

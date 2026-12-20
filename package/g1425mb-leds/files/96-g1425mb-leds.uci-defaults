@@ -1,0 +1,4 @@
+#!/bin/sh
+[ -f /etc/config/g1425mb-leds ] || exit 0
+/etc/init.d/g1425mb-leds enable
+exit 0

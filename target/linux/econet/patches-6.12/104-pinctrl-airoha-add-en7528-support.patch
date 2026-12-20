@@ -1,33 +1,3 @@
-From: OpenWrt 25.12 G-1425-MB port <local@invalid>
-Subject: [PATCH] pinctrl: airoha: add the EN7528 pinctrl/GPIO driver for 6.12
-
-Add the final driver state from the 6.18 G-1425-MB tree:
-
-  drivers/pinctrl/airoha/Kconfig
-  drivers/pinctrl/airoha/Makefile
-  drivers/pinctrl/airoha/airoha-common.h
-  drivers/pinctrl/airoha/pinctrl-airoha.c
-  drivers/pinctrl/airoha/pinctrl-en7528.c
-
-Only the shared Airoha core and the EN7528 SoC variant are included;
-the AN7563/AN7581/AN7583/EN7523 variants are not needed by econet and
-would add dependencies on unrelated ARM64 targets.
-
-6.12 adaptations in pinctrl-airoha.c:
-  - desc->func is an embedded struct pinfunction on 6.12, use
-    desc->func.name instead of desc->func->name;
-  - gpio_chip.set returns int on 6.12, so the error-returning
-    airoha_gpio_set() is kept and a void adapter is used for the
-    chip callback;
-  - 6.12 has PIN_CONFIG_OUTPUT instead of PIN_CONFIG_LEVEL.
-
-The driver matches "econet,en7528-pinctrl" and registers 64 pins, the
-GPIO controller (GPIO0-GPIO41 with gpio-ranges), the first 16 GPIO
-interrupts, and the LED/PON/PCM/UART/I2C/SPI pinmux groups used by the
-Nokia G-1425-MB DTS.
-
-Adapted from the OpenWrt main 6.18 G-1425-MB work.
-
 diff --git a/drivers/pinctrl/Kconfig b/drivers/pinctrl/Kconfig
 index 7cb21d3..876b44f 100644
 --- a/drivers/pinctrl/Kconfig
@@ -107,7 +77,7 @@ new file mode 100644
 index 0000000..16f7abc
 --- /dev/null
 +++ b/drivers/pinctrl/airoha/airoha-common.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,157 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Author: Lorenzo Bianconi <lorenzo@kernel.org>
@@ -238,6 +208,10 @@ index 0000000..16f7abc
 +	struct gpio_chip gpiochip;
 +	struct airoha_gpiochip_regs *gpio_regs;
 +	unsigned int num_irq_pins;
++
++	int (*gpio_request_enable)(struct pinctrl_dev *pctldev,
++				   struct pinctrl_gpio_range *range,
++				   unsigned int pin);
 +};
 +
 +struct airoha_pinctrl_match_data {
@@ -253,6 +227,9 @@ index 0000000..16f7abc
 +	const struct airoha_pinctrl_confs_info confs_info[AIROHA_PINCTRL_CONFS_MAX];
 +	/* number of GPIOs wired to the interrupt controller */
 +	const unsigned int num_irq_pins;
++	int (*gpio_request_enable)(struct pinctrl_dev *pctldev,
++				   struct pinctrl_gpio_range *range,
++				   unsigned int pin);
 +};
 +
 +int airoha_pinctrl_probe(struct platform_device *pdev);
@@ -263,7 +240,7 @@ new file mode 100644
 index 0000000..0e44dd6
 --- /dev/null
 +++ b/drivers/pinctrl/airoha/pinctrl-airoha.c
-@@ -0,0 +1,902 @@
+@@ -0,0 +1,915 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Author: Lorenzo Bianconi <lorenzo@kernel.org>
@@ -746,10 +723,22 @@ index 0000000..0e44dd6
 +	return airoha_gpio_set_direction(&pinctrl->gpiochip, pin, input);
 +}
 +
++static int airoha_pinmux_gpio_request_enable(struct pinctrl_dev *pctrl_dev,
++					     struct pinctrl_gpio_range *range,
++					     unsigned int pin)
++{
++	struct airoha_pinctrl *pinctrl = pinctrl_dev_get_drvdata(pctrl_dev);
++
++	if (pinctrl->gpio_request_enable)
++		return pinctrl->gpio_request_enable(pctrl_dev, range, pin);
++	return 0;
++}
++
 +static const struct pinmux_ops airoha_pmxops = {
 +	.get_functions_count = pinmux_generic_get_function_count,
 +	.get_function_name = pinmux_generic_get_function_name,
 +	.get_function_groups = pinmux_generic_get_function_groups,
++	.gpio_request_enable = airoha_pinmux_gpio_request_enable,
 +	.gpio_set_direction = airoha_pinmux_set_direction,
 +	.set_mux = airoha_pinmux_set_mux,
 +	.strict = true,
@@ -1151,6 +1140,7 @@ index 0000000..0e44dd6
 +	pinctrl->funcs = data->funcs;
 +	pinctrl->confs_info = data->confs_info;
 +	pinctrl->num_irq_pins = data->num_irq_pins;
++	pinctrl->gpio_request_enable = data->gpio_request_enable;
 +
 +	err = pinctrl_enable(pinctrl->ctrl);
 +	if (err)
@@ -1171,7 +1161,7 @@ new file mode 100644
 index 0000000..f6c8f83
 --- /dev/null
 +++ b/drivers/pinctrl/airoha/pinctrl-en7528.c
-@@ -0,0 +1,1204 @@
+@@ -0,0 +1,1282 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Author: Benjamin Larsson <benjamin.larsson@genexis.eu>
@@ -1558,7 +1548,11 @@ index 0000000..f6c8f83
 +static const char *const pnand_groups[] = { "pnand" };
 +static const char *const pcie_reset_groups[] = { "pcie_reset0",
 +							"pcie_reset1" };
-+static const char *const gpio_groups[] = { "gpio40", "gpio41" };
++static const char *const gpio_groups[] = { "gpio30", "gpio31",
++						 "gpio32", "gpio33",
++						 "gpio34", "gpio35",
++						 "gpio36", "gpio37",
++						 "gpio40", "gpio41" };
 +static const char *const pwm_groups[] = { "gpio0", "gpio1",
 +						 "gpio2", "gpio3",
 +						 "gpio4", "gpio5",
@@ -1867,7 +1861,33 @@ index 0000000..f6c8f83
 +		.regmap_size = 1,			\
 +	}						\
 +
++/*
++ * LAN LED pads default to the switch LED function. Clear the matching
++ * RG_GPIO_LANx_LEDy_MODE bit to route the pad back to the GPIO
++ * controller, which is what the stock tcledctrl "sdk" LEDs do before
++ * driving GPIO31/33/35/37 as plain outputs.
++ */
++#define AIROHA_PINCTRL_GPIO_CLEAR(gpio, mask)		\
++	{						\
++		.name = (gpio),				\
++		.regmap[0] = {				\
++			AIROHA_FUNC_MUX,		\
++			REG_PON_I2C_MODE,		\
++			(mask),				\
++			0				\
++		},					\
++		.regmap_size = 1,			\
++	}
++
 +static const struct airoha_pinctrl_func_group gpio_func_group[] = {
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio30", GPIO_LAN0_LED0_MODE_MASK),
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio31", GPIO_LAN0_LED1_MODE_MASK),
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio32", GPIO_LAN1_LED0_MODE_MASK),
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio33", GPIO_LAN1_LED1_MODE_MASK),
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio34", GPIO_LAN2_LED0_MODE_MASK),
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio35", GPIO_LAN2_LED1_MODE_MASK),
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio36", GPIO_LAN3_LED0_MODE_MASK),
++	AIROHA_PINCTRL_GPIO_CLEAR("gpio37", GPIO_LAN3_LED1_MODE_MASK),
 +	AIROHA_PINCTRL_GPIO("gpio40", GPIO_PCIE_RESET0_MASK),
 +	AIROHA_PINCTRL_GPIO("gpio41", GPIO_PCIE_RESET1_MASK),
 +};
@@ -2325,6 +2345,53 @@ index 0000000..f6c8f83
 +	PINCTRL_CONF_DESC(49, REG_I2C_SDA_E4, SPI_MISO_CONF_MASK),
 +};
 +
++/*
++ * LAN LED pads power up muxed to the switch LED function.  When a GPIO
++ * is requested (for example by gpio-leds), clear the matching
++ * RG_GPIO_LANx_LEDy_MODE bit so the pad really is a GPIO.  Doing this
++ * from the gpio_request_enable callback avoids claiming the pad in a
++ * separate pinctrl state, which would conflict with the GPIO request.
++ */
++static int en7528_gpio_request_enable(struct pinctrl_dev *pctldev,
++				      struct pinctrl_gpio_range *range,
++				      unsigned int pin)
++{
++	struct airoha_pinctrl *pinctrl = pinctrl_dev_get_drvdata(pctldev);
++	u32 mask;
++
++	switch (pin) {
++	case 30:
++		mask = GPIO_LAN0_LED0_MODE_MASK;
++		break;
++	case 31:
++		mask = GPIO_LAN0_LED1_MODE_MASK;
++		break;
++	case 32:
++		mask = GPIO_LAN1_LED0_MODE_MASK;
++		break;
++	case 33:
++		mask = GPIO_LAN1_LED1_MODE_MASK;
++		break;
++	case 34:
++		mask = GPIO_LAN2_LED0_MODE_MASK;
++		break;
++	case 35:
++		mask = GPIO_LAN2_LED1_MODE_MASK;
++		break;
++	case 36:
++		mask = GPIO_LAN3_LED0_MODE_MASK;
++		break;
++	case 37:
++		mask = GPIO_LAN3_LED1_MODE_MASK;
++		break;
++	default:
++		return 0;
++	}
++
++	return regmap_update_bits(pinctrl->chip_scu, REG_PON_I2C_MODE,
++				  mask, 0);
++}
++
 +static const struct airoha_pinctrl_match_data pinctrl_match_data = {
 +	.chip_scu_compatible = "econet,en7528-chip-scu",
 +	.pinctrl_name = KBUILD_MODNAME,
@@ -2337,6 +2404,7 @@ index 0000000..f6c8f83
 +	.num_funcs = ARRAY_SIZE(pinctrl_funcs),
 +	/* only GPIO0-GPIO15 can raise an interrupt */
 +	.num_irq_pins = 16,
++	.gpio_request_enable = en7528_gpio_request_enable,
 +	.confs_info = {
 +		[AIROHA_PINCTRL_CONFS_PULLUP] = {
 +			.confs = pinctrl_pullup_conf,

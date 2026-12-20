@@ -1,0 +1,46 @@
+--- a/mt7615/init.c
++++ b/mt7615/init.c
+@@ -462,6 +462,31 @@
+ }
+ EXPORT_SYMBOL_GPL(mt7615_reg_map);
+ 
++/*
++ * The MT7613/MT7663 5G lamp is wired to the WiFi chip's LED1 and is
++ * controlled by the firmware LED command, not by the on-chip LED
++ * registers used below (those are a no-op on this PCIe part).  The
++ * stock SDK sends MCU ext_cid 0x17 with { led_idx, enhance }:
++ *   01 00 00 00 02 00 00 02  = steady on
++ *   01 00 00 00 00 00 00 01  = steady off
++ */
++#define MT7615_LED_MCU_ON	0x02000002
++#define MT7615_LED_MCU_OFF	0x01000000
++
++static int mt7615_led_mcu_set(struct mt7615_dev *dev, bool on)
++{
++	struct {
++		__le32 led_idx;
++		__le32 enhance;
++	} __packed req = {
++		.led_idx = cpu_to_le32(1),
++		.enhance = cpu_to_le32(on ? MT7615_LED_MCU_ON :
++					  MT7615_LED_MCU_OFF),
++	};
++
++	return mt76_mcu_send_msg(&dev->mt76, 0x17ed, &req, sizeof(req), false);
++}
++
+ static void
+ mt7615_led_set_config(struct led_classdev *led_cdev,
+ 		      u8 delay_on, u8 delay_off)
+@@ -477,6 +502,11 @@
+ 	if (!mt76_connac_pm_ref(mphy, &dev->pm))
+ 		return;
+ 
++	/* Steady on/off: let the firmware drive the physical LED pin. */
++	if (!delay_on || !delay_off)
++		mt7615_led_mcu_set(dev, dev->mphy.leds.al ? !delay_on :
++						    !!delay_on);
++
+ 	val = FIELD_PREP(MT_LED_STATUS_DURATION, 0xffff) |
+ 	      FIELD_PREP(MT_LED_STATUS_OFF, delay_off) |
+ 	      FIELD_PREP(MT_LED_STATUS_ON, delay_on);

@@ -37,15 +37,17 @@ jiofiber,jcow414)
 	;;
 nokia,g1425-mb|\
 nokia,g1425-mb-persistent)
-	# LAN LEDs are direct GPIOs (green:lan1..4). pon0 only exists once the
-	# P2/P3 GPON MAC binds; wan is absent until a WAN interface exists.
-	# Both entries are harmless while their netdev does not exist.
-	ucidef_set_led_netdev "lan1" "lan1" "green:lan1" "lan1" "link tx rx"
-	ucidef_set_led_netdev "lan2" "lan2" "green:lan2" "lan2" "link tx rx"
-	ucidef_set_led_netdev "lan3" "lan3" "green:lan3" "lan3" "link tx rx"
-	ucidef_set_led_netdev "lan4" "lan4" "green:lan4" "lan4" "link tx rx"
+	# LAN LEDs are direct GPIOs (green:lan1..4). LAN4 is the single-A
+	# WAN port, so its netdev is wan1. Only "link" is requested: these
+	# lamps should be steady on a connected port, not blink with traffic.
+	# pon0 only exists once the P2/P3 GPON MAC binds; both pon/inet are
+	# harmless while their netdev does not exist.
+	ucidef_set_led_netdev "lan1" "lan1" "green:lan1" "lan1" "link"
+	ucidef_set_led_netdev "lan2" "lan2" "green:lan2" "lan2" "link"
+	ucidef_set_led_netdev "lan3" "lan3" "green:lan3" "lan3" "link"
+	ucidef_set_led_netdev "lan4" "lan4" "green:lan4" "wan1" "link"
 	ucidef_set_led_netdev "pon" "pon" "green:pon" "pon0" "link"
-	ucidef_set_led_netdev "inet" "inet" "green:inet" "wan" "link"
+	ucidef_set_led_netdev "inet" "inet" "green:inet" "wan1" "link"
 	;;
 esac
 

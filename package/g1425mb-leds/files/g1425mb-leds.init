@@ -1,0 +1,10 @@
+#!/bin/sh /etc/rc.common
+# Restore the LED rail state after /etc/init.d/led has applied triggers.
+
+START=99
+STOP=10
+
+start() {
+	[ -x /usr/sbin/g1425mb-leds ] || return 0
+	/usr/sbin/g1425mb-leds restore
+}

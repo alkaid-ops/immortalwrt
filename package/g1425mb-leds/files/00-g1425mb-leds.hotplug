@@ -1,0 +1,7 @@
+#!/bin/sh
+# Physical LED on/off button (GPIO34) from gpio-button-hotplug.
+
+[ "$BUTTON" = "lights_toggle" ] || exit 0
+[ "$ACTION" = "pressed" ] || exit 0
+[ -x /usr/sbin/g1425mb-leds ] || exit 0
+/usr/sbin/g1425mb-leds toggle

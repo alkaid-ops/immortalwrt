@@ -1,0 +1,78 @@
+#!/bin/sh
+#
+# g1425mb-leds on|off|toggle|status|restore
+#
+# green:led-enable is GPIO9 on the EN7528 and gates the LED rail for the
+# whole front panel (active low in the device tree).  Writing 0 there
+# turns every lamp off; writing 1 restores the individual LED states.
+#
+# The physical LED button (GPIO34, KEY_LIGHTS_TOGGLE) is handled by
+# /etc/hotplug.d/button/00-g1425mb-leds, which calls "toggle".
+#
+# Runtime state is kept in /var/run so a button press does not wear the
+# NAND.  The UCI option is only the boot default.
+
+LED=/sys/class/leds/green:led-enable
+STATE=/var/run/g1425mb-leds.state
+
+usage() {
+	echo "usage: $0 on|off|toggle|status|restore" >&2
+	exit 1
+}
+
+apply_master() {
+	[ -e "$LED/brightness" ] || return 1
+	echo none > "$LED/trigger" 2>/dev/null
+	echo "$1" > "$LED/brightness" || return 1
+	echo "$1" > "$STATE"
+}
+
+wifi_steady() {
+	# mt76 LED class brightness is inverted: 0 = lamp on, 255 = off.
+	for p in 0 1; do
+		l="/sys/class/leds/mt76-phy$p"
+		[ -e "$l/brightness" ] || continue
+		echo none > "$l/trigger" 2>/dev/null
+		echo 0 > "$l/brightness" 2>/dev/null
+	done
+}
+
+current() {
+	cat "$STATE" 2>/dev/null || cat "$LED/brightness" 2>/dev/null
+}
+
+case "$1" in
+on)
+	apply_master 1
+	wifi_steady
+	;;
+off)
+	apply_master 0
+	;;
+toggle)
+	if [ "$(current)" = "0" ]; then
+		apply_master 1
+		wifi_steady
+	else
+		apply_master 0
+	fi
+	;;
+status)
+	if [ "$(current)" = "0" ]; then
+		echo off
+	else
+		echo on
+	fi
+	;;
+restore)
+	enabled=$(uci -q get g1425mb-leds.main.enabled)
+	[ -n "$enabled" ] || enabled=1
+	case "$enabled" in
+	0|off|false|no) apply_master 0 ;;
+	*) apply_master 1; wifi_steady ;;
+	esac
+	;;
+*)
+	usage
+	;;
+esac

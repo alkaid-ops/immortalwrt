@@ -120,6 +120,11 @@
 &{/} {
 leds {
 	compatible = "gpio-leds";
+	/*
+	 * The EN7528 resets GPIO31/33/35/37 to the switch LAN LED
+	 * function. The pinctrl gpio_request_enable callback clears the
+	 * matching LAN LED mode bit when gpio-leds requests the line.
+	 */
 
 	led_power: power {
 		label = "green:power";
@@ -491,6 +496,17 @@ keys-polled {
 		nvmem-cell-names = "mac-address";
 		mediatek,mtd-eeprom = <&wifi_cal 0x400>;
 		ieee80211-freq-limit = <5000000 6000000>;
+
+		/*
+		 * The 5G lamp is MT7613 LED1, active low, and is driven by
+		 * the MT7663 firmware LED command rather than the on-chip
+		 * LED registers.  led-sources/led-active-low select the
+		 * right index and polarity for that command.
+		 */
+		led {
+			led-sources = <1>;
+			led-active-low;
+		};
 	};
 };
 

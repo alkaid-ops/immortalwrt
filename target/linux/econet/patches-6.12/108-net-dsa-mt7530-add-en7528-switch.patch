@@ -1,0 +1,99 @@
+From: OpenWrt G-1425-MB port
+Subject: [PATCH] net: dsa: mt7530: add EcoNet EN7528 switch support
+
+The EN7528 integrates a 5-port MT7530-compatible switch. Ports 1-4
+have internal GPHYs and port 6 is the CPU port connected to gmac0.
+The switch is MMIO-mapped, so it uses the mt7530-mmio driver.
+
+Backport the EN7528 identification, port capabilities, CPU-port trap
+setup and MMIO compatible from the 6.18 driver. EEE is left disabled
+on these GPHYs because negotiating it with common link partners makes
+the link unstable.
+--- a/drivers/net/dsa/mt7530.c
++++ b/drivers/net/dsa/mt7530.c
+@@ -2885,6 +2885,28 @@
+ 	}
+ }
+ 
++static void en7528_mac_port_get_caps(struct dsa_switch *ds, int port,
++				     struct phylink_config *config)
++{
++	switch (port) {
++	/* Ports 1-4 are connected to the internal GPHYs. */
++	case 1 ... 4:
++		__set_bit(PHY_INTERFACE_MODE_INTERNAL,
++			  config->supported_interfaces);
++
++		config->mac_capabilities |= MAC_10 | MAC_100 | MAC_1000FD;
++		break;
++
++	/* Port 6 is the CPU port, connected to gmac0 at 1000 Mbps. */
++	case 6:
++		__set_bit(PHY_INTERFACE_MODE_INTERNAL,
++			  config->supported_interfaces);
++
++		config->mac_capabilities |= MAC_1000FD;
++		break;
++	}
++}
++
+ static void
+ mt753x_phylink_mac_config(struct phylink_config *config, unsigned int mode,
+ 			  const struct phylink_link_state *state)
+@@ -2945,7 +2967,8 @@
+ 			mcr |= PMCR_FORCE_RX_FC_EN;
+ 	}
+ 
+-	if (mode == MLO_AN_PHY && phydev && phy_init_eee(phydev, false) >= 0) {
++	if (mode == MLO_AN_PHY && priv->id != ID_EN7528 && phydev &&
++	    phy_init_eee(phydev, false) >= 0) {
+ 		switch (speed) {
+ 		case SPEED_1000:
+ 		case SPEED_2500:
+@@ -3117,7 +3140,8 @@
+ 	 * forwarded to the numerically smallest CPU port whose conduit
+ 	 * interface is up.
+ 	 */
+-	if (priv->id != ID_MT7530 && priv->id != ID_MT7621)
++	if (priv->id != ID_MT7530 && priv->id != ID_MT7621 &&
++	    priv->id != ID_EN7528)
+ 		return;
+ 
+ 	mask = BIT(cpu_dp->index);
+@@ -3246,6 +3270,16 @@
+ 		.phy_write_c45 = mt7531_ind_c45_phy_write,
+ 		.mac_port_get_caps = en7581_mac_port_get_caps,
+ 	},
++	[ID_EN7528] = {
++		.id = ID_EN7528,
++		.pcs_ops = &mt7530_pcs_ops,
++		.sw_setup = mt7988_setup,
++		.phy_read_c22 = mt7531_ind_c22_phy_read,
++		.phy_write_c22 = mt7531_ind_c22_phy_write,
++		.phy_read_c45 = mt7531_ind_c45_phy_read,
++		.phy_write_c45 = mt7531_ind_c45_phy_write,
++		.mac_port_get_caps = en7528_mac_port_get_caps,
++	},
+ };
+ EXPORT_SYMBOL_GPL(mt753x_table);
+ 
+--- a/drivers/net/dsa/mt7530.h
++++ b/drivers/net/dsa/mt7530.h
+@@ -20,6 +20,7 @@
+ 	ID_MT7531 = 2,
+ 	ID_MT7988 = 3,
+ 	ID_EN7581 = 4,
++	ID_EN7528 = 6,
+ };
+ 
+ #define	NUM_TRGMII_CTRL			5
+--- a/drivers/net/dsa/mt7530-mmio.c
++++ b/drivers/net/dsa/mt7530-mmio.c
+@@ -12,6 +12,7 @@
+ 
+ static const struct of_device_id mt7988_of_match[] = {
+ 	{ .compatible = "airoha,en7581-switch", .data = &mt753x_table[ID_EN7581], },
++	{ .compatible = "econet,en7528-switch", .data = &mt753x_table[ID_EN7528], },
+ 	{ .compatible = "mediatek,mt7988-switch", .data = &mt753x_table[ID_MT7988], },
+ 	{ /* sentinel */ },
+ };

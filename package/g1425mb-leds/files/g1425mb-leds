@@ -37,6 +37,22 @@ wifi_steady() {
 	done
 }
 
+wifi_wait() {
+	# mt76 registers its LED class devices after /etc/init.d runs.
+	# Wait up to 60 s for both radios, then apply steady-on unless the
+	# LED rail was turned off in the meantime.
+	i=0
+	while [ "$i" -lt 60 ]; do
+		if [ -e /sys/class/leds/mt76-phy0/brightness ] &&
+		   [ -e /sys/class/leds/mt76-phy1/brightness ]; then
+			break
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	[ "$(current)" = "0" ] || wifi_steady
+}
+
 current() {
 	cat "$STATE" 2>/dev/null || cat "$LED/brightness" 2>/dev/null
 }
@@ -71,6 +87,9 @@ restore)
 	0|off|false|no) apply_master 0 ;;
 	*) apply_master 1; wifi_steady ;;
 	esac
+	;;
+wifi-wait)
+	wifi_wait
 	;;
 *)
 	usage

@@ -7,4 +7,7 @@ STOP=10
 start() {
 	[ -x /usr/sbin/g1425mb-leds ] || return 0
 	/usr/sbin/g1425mb-leds restore
+	# mt76 LEDs appear later; wait for them in the background so the
+	# WiFi LEDs stay steady on instead of blinking with activity.
+	/usr/sbin/g1425mb-leds wifi-wait >/dev/null 2>&1 &
 }

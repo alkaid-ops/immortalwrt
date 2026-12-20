@@ -60,6 +60,19 @@ the link unstable.
  		return;
  
  	mask = BIT(cpu_dp->index);
+@@ -3145,6 +3169,12 @@ static int mt7988_setup(struct dsa_switch *ds)
+ 	reset_control_deassert(priv->rstc);
+ 	usleep_range(20, 50);
+ 
++	if (priv->id == ID_EN7528) {
++		mt7530_write(priv, MT7530_SYS_CTRL,
++			     SYS_CTRL_SW_RST | SYS_CTRL_REG_RST);
++		mdelay(100);
++	}
++
+ 	/* Reset the switch PHYs */
+ 	mt7530_write(priv, MT7530_SYS_CTRL, SYS_CTRL_PHY_RST);
+ 
 @@ -3246,6 +3270,16 @@
  		.phy_write_c45 = mt7531_ind_c45_phy_write,
  		.mac_port_get_caps = en7581_mac_port_get_caps,

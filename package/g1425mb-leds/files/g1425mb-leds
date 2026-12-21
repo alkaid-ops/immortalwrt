@@ -1,46 +1,158 @@
 #!/bin/sh
 #
-# g1425mb-leds on|off|toggle|status|restore
+# g1425mb-leds - Nokia G-1425-MB front-panel LED mode controller
 #
-# green:led-enable is GPIO9 on the EN7528 and gates the LED rail for the
-# whole front panel (active low in the device tree).  Writing 0 there
-# turns every lamp off; writing 1 restores the individual LED states.
+# Modes:
+#   default  power + functional LEDs (LAN/WAN/PON link, Wi-Fi steady on,
+#            VoIP daemon), i.e. each active function lights its own LED
+#   user     run the optional user script (default /etc/g1425mb-leds.user)
+#            and leave custom LED control to it
+#   quiet    only the power LED is lit
+#   off      every front-panel LED is off (green:led-enable rail off)
 #
-# The physical LED button (GPIO34, KEY_LIGHTS_TOGGLE) is handled by
-# /etc/hotplug.d/button/00-g1425mb-leds, which calls "toggle".
-#
-# Runtime state is kept in /var/run so a button press does not wear the
-# NAND.  The UCI option is only the boot default.
+# Runtime state is stored in /var/run/g1425mb-leds.state; the UCI option is
+# only the boot default.  The physical LED button (GPIO34,
+# KEY_LIGHTS_TOGGLE) cycles default -> user -> quiet -> off -> default.
 
-LED=/sys/class/leds/green:led-enable
+LED_ENABLE=/sys/class/leds/green:led-enable
 STATE=/var/run/g1425mb-leds.state
+DEFAULT_USER_SCRIPT=/etc/g1425mb-leds.user
 
 usage() {
-	echo "usage: $0 on|off|toggle|status|restore" >&2
+	echo "usage: $0 default|user|quiet|off|toggle|status|restore|wifi-wait" >&2
 	exit 1
 }
 
-apply_master() {
-	[ -e "$LED/brightness" ] || return 1
-	echo none > "$LED/trigger" 2>/dev/null
-	echo "$1" > "$LED/brightness" || return 1
-	echo "$1" > "$STATE"
+get_mode() {
+	m=$(cat "$STATE" 2>/dev/null)
+	case "$m" in
+	default|user|quiet|off) echo "$m" ;;
+	0) echo off ;;
+	1|"") echo default ;;
+	*) echo default ;;
+	esac
 }
 
-wifi_steady() {
-	# mt76 LED class brightness is inverted: 0 = lamp on, 255 = off.
-	for p in 0 1; do
-		l="/sys/class/leds/mt76-phy$p"
-		[ -e "$l/brightness" ] || continue
+led_off() {
+	l="/sys/class/leds/$1"
+	[ -d "$l" ] || return 0
+	echo none > "$l/trigger" 2>/dev/null
+	echo 0 > "$l/brightness" 2>/dev/null
+}
+
+green_all_off() {
+	for l in /sys/class/leds/green:*; do
+		[ -d "$l" ] || continue
+		case "${l##*/}" in
+		green:led-enable|green:voip) continue ;;
+		esac
 		echo none > "$l/trigger" 2>/dev/null
 		echo 0 > "$l/brightness" 2>/dev/null
 	done
 }
 
+rail_on() {
+	[ -e "$LED_ENABLE/brightness" ] || return 1
+	echo none > "$LED_ENABLE/trigger" 2>/dev/null
+	echo 1 > "$LED_ENABLE/brightness" 2>/dev/null
+}
+
+rail_off() {
+	[ -e "$LED_ENABLE/brightness" ] || return 1
+	echo none > "$LED_ENABLE/trigger" 2>/dev/null
+	echo 0 > "$LED_ENABLE/brightness" 2>/dev/null
+}
+
+wifi_on() {
+	# mt76 LED class brightness is inverted: 0 = lamp on, max = off.
+	for p in 0 1; do
+		l="/sys/class/leds/mt76-phy$p"
+		[ -d "$l" ] || continue
+		echo none > "$l/trigger" 2>/dev/null
+		echo 0 > "$l/brightness" 2>/dev/null
+	done
+}
+
+wifi_off() {
+	for p in 0 1; do
+		l="/sys/class/leds/mt76-phy$p"
+		[ -d "$l" ] || continue
+		echo none > "$l/trigger" 2>/dev/null
+		mb=$(cat "$l/max_brightness" 2>/dev/null)
+		[ -n "$mb" ] || mb=255
+		echo "$mb" > "$l/brightness" 2>/dev/null
+	done
+}
+
+run_user_script() {
+	s=$(uci -q get g1425mb-leds.main.user_script)
+	[ -n "$s" ] || s="$DEFAULT_USER_SCRIPT"
+	[ -f "$s" ] || return 0
+	G1425MB_LED_MODE=user sh "$s" >/dev/null 2>&1 || true
+}
+
+apply_default() {
+	# Clear runtime overrides, turn the rail on, then let OpenWrt's LED
+	# init reapply the UCI netdev triggers (lan1..4, pon, inet).
+	green_all_off
+	rail_on
+	[ -x /etc/init.d/led ] && /etc/init.d/led start >/dev/null 2>&1
+	# LEDs without UCI entries.  green:voip is owned by the
+	# en75xx-fxs-led daemon, which reapplies when the mode changes.
+	echo none > /sys/class/leds/green:power/trigger 2>/dev/null
+	echo 1 > /sys/class/leds/green:power/brightness 2>/dev/null
+	led_off green:optlink
+	led_off green:wps
+	led_off green:usb1
+	led_off green:usb2
+	wifi_on
+}
+
+apply_quiet() {
+	# Only the power LED stays lit; green:led-enable keeps the rail on.
+	rail_on
+	green_all_off
+	led_off green:voip
+	echo none > /sys/class/leds/green:power/trigger 2>/dev/null
+	echo 1 > /sys/class/leds/green:power/brightness 2>/dev/null
+	wifi_off
+}
+
+apply_off() {
+	green_all_off
+	led_off green:voip
+	wifi_off
+	rail_off
+}
+
+apply_user() {
+	# The rail must be on before the user script runs; the script owns
+	# all individual LEDs (it may also turn the rail off itself).
+	rail_on
+	run_user_script
+}
+
+apply_mode() {
+	case "$1" in
+	default) apply_default ;;
+	user) apply_user ;;
+	quiet) apply_quiet ;;
+	off) apply_off ;;
+	esac
+}
+
+set_mode() {
+	case "$1" in
+	default|user|quiet|off) ;;
+	*) usage ;;
+	esac
+	echo "$1" > "$STATE"
+	apply_mode "$1"
+}
+
 wifi_wait() {
 	# mt76 registers its LED class devices after /etc/init.d runs.
-	# Wait up to 60 s for both radios, then apply steady-on unless the
-	# LED rail was turned off in the meantime.
+	# Wait up to 60 s for both radios, then apply the current mode.
 	i=0
 	while [ "$i" -lt 60 ]; do
 		if [ -e /sys/class/leds/mt76-phy0/brightness ] &&
@@ -50,43 +162,56 @@ wifi_wait() {
 		sleep 1
 		i=$((i + 1))
 	done
-	[ "$(current)" = "0" ] || wifi_steady
+	case "$(get_mode)" in
+	default) wifi_on ;;
+	quiet|off) wifi_off ;;
+	user) run_user_script ;;
+	esac
 }
 
-current() {
-	cat "$STATE" 2>/dev/null || cat "$LED/brightness" 2>/dev/null
-}
-
-case "$1" in
-on)
-	apply_master 1
-	wifi_steady
+cmd="${1:-status}"
+case "$cmd" in
+default|on)
+	set_mode default
+	;;
+user|quiet)
+	set_mode "$cmd"
 	;;
 off)
-	apply_master 0
+	set_mode off
 	;;
 toggle)
-	if [ "$(current)" = "0" ]; then
-		apply_master 1
-		wifi_steady
+	case "$(get_mode)" in
+	default) set_mode user ;;
+	user) set_mode quiet ;;
+	quiet) set_mode off ;;
+	off) set_mode default ;;
+	esac
+	;;
+mode)
+	if [ -n "${2:-}" ]; then
+		set_mode "$2"
 	else
-		apply_master 0
+		get_mode
 	fi
 	;;
 status)
-	if [ "$(current)" = "0" ]; then
-		echo off
-	else
-		echo on
-	fi
+	get_mode
 	;;
 restore)
-	enabled=$(uci -q get g1425mb-leds.main.enabled)
-	[ -n "$enabled" ] || enabled=1
-	case "$enabled" in
-	0|off|false|no) apply_master 0 ;;
-	*) apply_master 1; wifi_steady ;;
+	mode=$(uci -q get g1425mb-leds.main.mode)
+	if [ -z "$mode" ]; then
+		enabled=$(uci -q get g1425mb-leds.main.enabled)
+		case "$enabled" in
+		0|off|false|no) mode=off ;;
+		*) mode=default ;;
+		esac
+	fi
+	case "$mode" in
+	default|user|quiet|off) ;;
+	*) mode=default ;;
 	esac
+	set_mode "$mode"
 	;;
 wifi-wait)
 	wifi_wait

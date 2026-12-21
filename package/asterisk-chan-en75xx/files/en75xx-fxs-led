@@ -6,6 +6,18 @@ led="$1"
 max_brightness=$(cat "$led/max_brightness")
 
 state=
+last_mode=
+
+led_mode() {
+	local m
+
+	m=$(cat /var/run/g1425mb-leds.state 2>/dev/null)
+	case "$m" in
+		default|user|quiet|off) echo "$m" ;;
+		0) echo off ;;
+		*) echo default ;;
+	esac
+}
 
 sip_ready() {
 	local registrations contacts mode
@@ -56,28 +68,47 @@ trap 'set_led off' EXIT
 set_led off
 
 while :; do
-	case "$(uci -q get asterisk.general.enabled)" in
-		0|false|no) enabled=0 ;;
-		*) enabled=1 ;;
-	esac
-	if [ "$enabled" = 0 ]; then
-		set_led off
-	elif sip_ready; then
-		lines=$(/usr/sbin/asterisk -rx 'en75xx show lines' 2>/dev/null)
-		line_state=$(printf '%s\n' "$lines" | awk '
-			$2 ~ /^\/dev\/en75xx-fxs[0-9]+$/ {
-				found = 1
-				if ($5 == "dialing" || $5 == "ringing" || $5 == "up")
-					active = 1
-			}
-			END {
-				if (active) print "blink"
-				else if (found) print "on"
-				else print "off"
-			}')
-		set_led "$line_state"
-	else
-		set_led off
+	mode=$(led_mode)
+	if [ "$mode" != "$last_mode" ]; then
+		# Force a reapply when returning to default/user/quiet.
+		state=
+		last_mode=$mode
 	fi
+
+	case "$mode" in
+		quiet|off)
+			# Respect g1425mb-leds modes: no VoIP LED outside default.
+			set_led off
+			;;
+		user)
+			# In user mode the user script owns all LEDs; do not fight
+			# it with automatic VoIP updates.
+			;;
+		default)
+			case "$(uci -q get asterisk.general.enabled)" in
+				0|false|no) enabled=0 ;;
+				*) enabled=1 ;;
+			esac
+			if [ "$enabled" = 0 ]; then
+				set_led off
+			elif sip_ready; then
+				lines=$(/usr/sbin/asterisk -rx 'en75xx show lines' 2>/dev/null)
+				line_state=$(printf '%s\n' "$lines" | awk '
+					$2 ~ /^\/dev\/en75xx-fxs[0-9]+$/ {
+						found = 1
+						if ($5 == "dialing" || $5 == "ringing" || $5 == "up")
+							active = 1
+					}
+					END {
+						if (active) print "blink"
+						else if (found) print "on"
+						else print "off"
+					}')
+				set_led "$line_state"
+			else
+				set_led off
+			fi
+			;;
+	esac
 	sleep 2
 done

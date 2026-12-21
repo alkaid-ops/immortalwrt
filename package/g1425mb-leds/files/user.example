@@ -1,0 +1,38 @@
+#!/bin/sh
+# Example user-mode LED script for g1425mb-leds.
+# Copy to /etc/g1425mb-leds.user (or point g1425mb-leds.main.user_script
+# at it).  The script is run when mode=user is selected and again when the
+# mt76 Wi-Fi LED class devices appear during boot.
+#
+# In this example: power + LAN1 + Wi-Fi 2.4G are lit, everything else off.
+
+for l in /sys/class/leds/green:*; do
+	[ -d "$l" ] || continue
+	n=${l##*/}
+	case "$n" in
+	green:led-enable|green:power|green:lan1) continue ;;
+	esac
+	echo none > "$l/trigger" 2>/dev/null
+	echo 0 > "$l/brightness" 2>/dev/null
+done
+
+# Ensure the front-panel rail is enabled.
+echo none > /sys/class/leds/green:led-enable/trigger 2>/dev/null
+echo 1 > /sys/class/leds/green:led-enable/brightness 2>/dev/null
+
+# Power and LAN1 LEDs on (active-low GPIO: brightness 1 = on).
+for n in green:power green:lan1; do
+	echo none > "/sys/class/leds/$n/trigger" 2>/dev/null
+	echo 1 > "/sys/class/leds/$n/brightness" 2>/dev/null
+done
+
+# mt76 LEDs are inverted: brightness 0 = on, max = off.
+if [ -d /sys/class/leds/mt76-phy0 ]; then
+	echo none > /sys/class/leds/mt76-phy0/trigger 2>/dev/null
+	echo 0 > /sys/class/leds/mt76-phy0/brightness 2>/dev/null
+fi
+if [ -d /sys/class/leds/mt76-phy1 ]; then
+	echo none > /sys/class/leds/mt76-phy1/trigger 2>/dev/null
+	mb=$(cat /sys/class/leds/mt76-phy1/max_brightness 2>/dev/null)
+	echo "${mb:-255}" > /sys/class/leds/mt76-phy1/brightness 2>/dev/null
+fi

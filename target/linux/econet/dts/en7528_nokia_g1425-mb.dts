@@ -65,22 +65,21 @@
 	};
 
 	/*
-	 * Stock 3.18.21 reports two usable banks:
-	 *   1affe000 @ 00002000 (low, 431.9 MiB)
-	 *   04000000 @ 9c000000 (high, 64 MiB)
-	 * The top 0x1b000000-0x1fffffff is NOT normal RAM. Describe only the
-	 * two real banks here; MIPS does not apply linux,usable-memory-range
-	 * (the previous single 512 MiB @ 0 node made the kernel use that
-	 * non-existent top 80 MiB).
+	 * Physical DRAM is 512 MiB in two banks: 431.9 MiB at 0x00002000
+	 * and 64 MiB at 0x9c000000.  The top 0x1b000000-0x1fffffff is not
+	 * RAM.
 	 *
-	 * The high bank needs CONFIG_HIGHMEM=y in the target kernel config.
-	 * Micron MT41K256M16TW is 4 Gb = 512 MiB total.
+	 * CONFIG_HIGHMEM is intentionally disabled for now: on this board,
+	 * page-cache/DMA writes to highmem pages through the USB host
+	 * corrupted file data (raw block writes worked, filesystem writes
+	 * did not).  Use the low bank only until that highmem DMA path is
+	 * fixed.
 	 */
 	memory@2000 {
 		device_type = "memory";
-		reg = <0x00002000 0x1affe000>,
-		      <0x9c000000 0x04000000>;
+		reg = <0x00002000 0x1affe000>;
 	};
+
 
 	chosen {
 		stdout-path = "/serial@1fbf0000:115200";

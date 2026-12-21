@@ -265,4 +265,5 @@ CONFIG_ZSTD_COMMON=y
 CONFIG_ZSTD_COMPRESS=y
 CONFIG_ZSTD_DECOMPRESS=y
 CONFIG_WATCHDOG_CORE=y
-CONFIG_HIGHMEM=y
+# HIGHMEM disabled: USB host DMA to highmem page-cache pages corrupts file data on this board.
+# CONFIG_HIGHMEM is not set

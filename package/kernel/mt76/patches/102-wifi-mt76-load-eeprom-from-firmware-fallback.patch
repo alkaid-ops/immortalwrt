@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenCode <opencode@local>
+Date: Tue, 22 Dec 2026 00:00:00 +0800
+Subject: [PATCH] wifi: mt76: load MT7603/MT7615 EEPROM from firmware fallback
+
+The ZTE/Skyworth ZX279128S firmware keeps the per-device Wi-Fi EEPROM as
+files in the JFFS2 "wlan" MTD partition (MT7603E.bin for MT7603EN and
+MT7613E_EEPROM.bin for MT7613BEN/MT7663).  mt76 only reads EEPROM data
+from DT properties on the PCI device node; the vendor data is therefore
+not used and calibration/MAC addresses are missing.
+
+Add a request_firmware() fallback when the DT-provided EEPROM is absent
+or invalid: mediatek/mt7603_eeprom.bin (first 512 bytes valid, rest zero
+padded) and mediatek/mt7663_eeprom.bin (1536 bytes, rest zero padded).
+OpenWrt's hotplug firmware helper extracts those files read-only from the
+wlan partition.  When a valid DT EEPROM exists it is still preferred and
+existing efuse/OTP handling is unchanged.
+
+Signed-off-by: OpenCode <opencode@local>
+---
+--- a/mt7603/eeprom.c
++++ b/mt7603/eeprom.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ 
++#include <linux/firmware.h>
+ #include <linux/of.h>
+ #include "mt7603.h"
+ #include "eeprom.h"
+@@ -122,6 +123,8 @@
+ 	}
+ }
+ 
++static int mt7603_check_eeprom(struct mt76_dev *dev);
++
+ static int
+ mt7603_eeprom_load(struct mt7603_dev *dev)
+ {
+@@ -131,6 +134,17 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	if (mt7603_check_eeprom(&dev->mt76)) {
++		const struct firmware *fw;
++
++		if (!request_firmware(&fw, "mediatek/mt7603_eeprom.bin",
++				      dev->mt76.dev)) {
++			memcpy(dev->mt76.eeprom.data, fw->data,
++			       min_t(size_t, fw->size, MT7603_EEPROM_SIZE));
++			release_firmware(fw);
++		}
++	}
++
+ 	return mt7603_efuse_init(dev);
+ }
+ 
+--- a/mt7615/eeprom.c
++++ b/mt7615/eeprom.c
+@@ -5,6 +5,7 @@
+  *         Felix Fietkau <nbd@nbd.name>
+  */
+ 
++#include <linux/firmware.h>
+ #include <linux/of.h>
+ #include "mt7615.h"
+ #include "eeprom.h"
+@@ -71,6 +72,8 @@
+ 	return 0;
+ }
+ 
++static int mt7615_check_eeprom(struct mt76_dev *dev);
++
+ static int mt7615_eeprom_load(struct mt7615_dev *dev, u32 addr)
+ {
+ 	int ret;
+@@ -81,6 +84,20 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	if (mt7615_check_eeprom(&dev->mt76)) {
++		const char *name = is_mt7663(&dev->mt76) ?
++				   "mediatek/mt7663_eeprom.bin" :
++				   "mediatek/mt7615_eeprom.bin";
++		const struct firmware *fw;
++
++		if (!request_firmware(&fw, name, dev->mt76.dev)) {
++			memcpy(dev->mt76.eeprom.data, fw->data,
++			       min_t(size_t, fw->size,
++				     MT7615_EEPROM_FULL_SIZE));
++			release_firmware(fw);
++		}
++	}
++
+ 	return mt7615_efuse_init(dev, addr);
+ }
+ 

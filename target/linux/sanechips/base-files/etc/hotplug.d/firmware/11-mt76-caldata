@@ -25,6 +25,48 @@ zte_caldata_from_jffs2() {
 	rmdir $dir
 }
 
+# SK-D743S keeps the per-device MT7603/MT7613 EEPROM files in the JFFS2
+# "wlan" partition. mt76 fetches them through the firmware loader fallback
+# added by package/kernel/mt76/patches/102-...; extract them read-only.
+sk_wlan_caldata() {
+	local part dir=/tmp/wlan-caldata src count magic
+
+	part=$(find_mtd_part wlan)
+	[ -n "$part" ] || caldata_die "no mtd device found for partition wlan"
+
+	case "$FIRMWARE" in
+	"mediatek/mt7603_eeprom.bin")
+		src=$dir/MT7603E.bin
+		count=512
+		magic="0376"
+		;;
+	"mediatek/mt7663_eeprom.bin")
+		src=$dir/MT7613E_EEPROM.bin
+		count=1536
+		magic="6376"
+		;;
+	*)
+		caldata_die "unsupported SK-D743S firmware $FIRMWARE"
+		;;
+	esac
+
+	mkdir -p $dir /lib/firmware/mediatek
+	mount -t jffs2 -o ro $part $dir || caldata_die "failed to mount $part"
+	if [ ! -f "$src" ]; then
+		umount $dir
+		rmdir $dir
+		caldata_die "missing $src in $part"
+	fi
+	if [ "$(hexdump -v -n 2 -e '2/1 "%02x"' "$src" 2>/dev/null)" != "$magic" ]; then
+		umount $dir
+		rmdir $dir
+		caldata_die "unexpected EEPROM magic in $src"
+	fi
+	caldata_from_file "$src" 0 "$count" "/lib/firmware/$FIRMWARE"
+	umount $dir
+	rmdir $dir
+}
+
 board=$(board_name)
 
 case "$FIRMWARE" in
@@ -33,6 +75,14 @@ case "$FIRMWARE" in
 	case "$board" in
 	zte,zxhn-h3600)
 		zte_caldata_from_jffs2
+		;;
+	esac
+	;;
+"mediatek/mt7603_eeprom.bin"|\
+"mediatek/mt7663_eeprom.bin")
+	case "$board" in
+	skyworth,sk-d743s)
+		sk_wlan_caldata
 		;;
 	esac
 	;;

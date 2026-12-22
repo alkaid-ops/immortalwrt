@@ -3,28 +3,46 @@
  * Skyworth SK-D743S (China Mobile GPON gateway, ZTE/Sanechips ZX279128S)
  *
  * Hardware facts taken from the vendor cold-boot serial log, the read-only
- * flash backup and the stock DTB (/sys/firmware/fdt):
+ * flash backup, the stock DTB (/sys/firmware/fdt) and device-extra*.txt:
  *  - ZX279128S, dual Cortex-A9 (CPU features: no VFP, no NEON), 512 MiB DDR4
  *    at 0x40000000
  *  - Winbond W25N02KV SPI NAND (256 MiB, 2 KiB pages, 128 KiB erase blocks)
  *  - console on the ZTE PL011-compatible UART0 at 0x94404000 (ttyAMA0,
  *    GIC SPI 11 = Linux IRQ 43)
- *  - PCIe0: MT7613BEN (14c3:7663), PCIe1: MT7603EN (14c3:7603)
+ *  - PCIe0: MT7613BEN (14c3:7663, bus 0), PCIe1: MT7603EN (14c3:7603, bus 1)
+ *  - 4 internal GEPHY LAN ports (no external WAN PHY; GPON is a separate MAC
+ *    without a mainline driver)
+ *  - USB: DWC2 HS OTG at 0x09000000 and DWC3/xHCI at 0x09100000
  *
  * Mainline vs. stock DTB notes: the stock DTB uses compatible/enable-method
  * "zte,zx279128-smp" and vendor nodes (zte,ZX279127-*); this port uses the
  * mainline zx279128s platform and split PL011 serial nodes. The stock DTB has
- * no LED/button/GPIO or WiFi reset description and no flash partition child.
+ * no LED/button/GPIO, WiFi reset or flash partition description.
  *
- * Only the hardware that is described and verified enough for the phase-1
- * bring-up is enabled here. The internal Ethernet switch / GPON MAC, PCIe
- * Wi-Fi (reset/enable pins still need to be confirmed; vendor boot messages
- * mention GPIOs 52 and 54), USB and LEDs/buttons are left disabled until their
- * board wiring has been established (see PORT-PLAN.md). They must not be
- * guessed.
+ * Board GPIOs recovered from the vendor kernel (REA, read-only):
+ *  - PCIe0 / MT7613BEN (14c3:7663): reset via flat GPIO52 = gpio3 line 4,
+ *    active-low pulse in stock wifi_pcie_reset(0), no separate enable line.
+ *  - PCIe1 / MT7603EN (14c3:7603): reset via flat GPIO54 = gpio3 line 6,
+ *    active-low pulse in stock wifi_pcie_reset(1), no separate enable line.
+ *  - SLIC reset: flat GPIO13 = gpio0 line 13, held high by stock setup; hog it
+ *    high here until a voice/SLIC driver exists so it is not left floating.
+ *  - LED candidates (GPIO 6/40/41/53/12/61/55) and key/input candidates
+ *    (GPIO 62/15/21/49) are documented in the port plan, but their roles,
+ *    polarities and active levels are not confirmed; no LED/keys nodes are
+ *    added yet.
+ *
+ * The stock gmac reference at 0x92000000 overlaps the vendor GPON block
+ * (pon@92000000 in the stock DTB) and the stock MDIO PHY addresses are not
+ * confirmed, so Ethernet/MDIO stay disabled until separately verified.
  */
 
 /dts-v1/;
+
+#include <dt-bindings/clock/zte,zx279128s-crm.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/reset/zte,zx279128s-reset.h>
 
 #include "zte/zx279128s.dtsi"
 
@@ -35,6 +53,8 @@
 	aliases {
 		serial0 = &serial0;
 		serial1 = &serial1;
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
 	};
 
 	chosen {
@@ -64,6 +84,87 @@
 			console-size = <0x40000>;
 			ecc-size = <16>;
 		};
+	};
+};
+
+&soc {
+	/*
+	 * topcrm is registered early via CLK_OF_DECLARE_DRIVER and may not
+	 * populate its simple-mfd children. Add the E2631 workaround: a syscon
+	 * node on the same registers that hosts reboot and the PCIe PHYs.
+	 */
+	crm1: syscon@94000000 {
+		compatible = "syscon", "simple-mfd";
+		reg = <0x94000000 0x1000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		reboot {
+			compatible = "syscon-reboot";
+			offset = <0x44>;
+			mask = <0x1>;
+			value = <0x1>;
+		};
+
+		crm1_pcie0_phy: phy@0 {
+			compatible = "zte,zx279128s-pcie-phy";
+			reg = <0>;
+			#phy-cells = <0>;
+		};
+
+		crm1_pcie1_phy: phy@1 {
+			compatible = "zte,zx279128s-pcie-phy";
+			reg = <1>;
+			#phy-cells = <0>;
+		};
+	};
+
+	/* Vendor DWC2 HS OTG host; IRQ 76 = GIC_SPI 44 (see device-extra). */
+	usb0: usb@9000000 {
+		compatible = "zte,zx279127-dwc2", "snps,dwc2";
+		reg = <0x09000000 0x10000>;
+		interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
+		dr_mode = "host";
+		status = "okay";
+	};
+
+	/* Unsupported vendor peripherals; kept disabled as documentation. */
+	i2c0: i2c@9a102000 {
+		compatible = "zte,zx279127-i2c";
+		reg = <0x9a102000 0x40>;
+		interrupts = <GIC_SPI 22 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+
+	i2c1: i2c@9a103000 {
+		compatible = "zte,zx279127-i2c";
+		reg = <0x9a103000 0x40>;
+		interrupts = <GIC_SPI 23 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+
+	ssp0: ssp@9a105000 {
+		compatible = "zte,zx279127-ssp";
+		reg = <0x9a105000 0x1000>;
+		interrupts = <GIC_SPI 25 IRQ_TYPE_LEVEL_HIGH>;
+		spi-num-chipselects = <2>;
+		status = "disabled";
+	};
+
+	tdm0: tdm@9a106000 {
+		compatible = "zte,ZX279127-tdm";
+		reg = <0x9a106000 0x1000>;
+		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+
+	temp@94100034 {
+		compatible = "zxic,tempsensor";
+		reg = <0x94100034 0x0c>;
+		interrupts = <GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 90 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 91 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
 	};
 };
 
@@ -167,4 +268,46 @@
 			};
 		};
 	};
+};
+
+/* PCIe0: MT7613BEN (5G), PCIe1: MT7603EN (2.4G). */
+&pcie0 {
+	reset-gpios = <&gpio3 4 GPIO_ACTIVE_LOW>;
+	phys = <&crm1_pcie0_phy>;
+	phy-names = "pcie";
+	status = "okay";
+};
+
+&pcie1 {
+	reset-gpios = <&gpio3 6 GPIO_ACTIVE_LOW>;
+	phys = <&crm1_pcie1_phy>;
+	phy-names = "pcie";
+	status = "okay";
+};
+
+&gpio0 {
+	slic-reset-hog {
+		gpio-hog;
+		gpios = <13 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "slic-reset";
+	};
+};
+
+/*
+ * Ethernet/MDIO deliberately stay disabled: the mainline gmac block at
+ * 0x92000000 overlaps the stock GPON MAC (pon@92000000), and the stock board
+ * uses internal GEPHY on switch ports 0..3 without confirming the mainline
+ * MDIO PHY addresses. Enable only after checking the real hardware.
+ */
+&mdio {
+	status = "disabled";
+};
+
+&gmac {
+	status = "disabled";
+};
+
+&usb {
+	status = "okay";
 };

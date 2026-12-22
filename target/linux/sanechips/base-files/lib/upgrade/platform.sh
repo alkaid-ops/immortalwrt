@@ -222,6 +222,381 @@ h3600_do_upgrade() {
 	nand_do_upgrade_success
 }
 
+# ---------------------------------------------------------------------------
+# Skyworth SK-D743S stock U-Boot A/B kernel slots.
+#
+# Layout (verified from the backup and stock U-Boot disassembly):
+#   mtd3 kernel0 @ 0x00200000, 32 MiB  (slot 0, currently old stock V1.0.0)
+#   mtd6 kernel1 @ 0x02200000, 32 MiB  (slot 1, currently stock V1.1.0)
+#   mtd7 others  @ 0x04200000, 6 MiB   (first 4 KiB: BootImageNum=0x0000000X)
+#
+# Each slot has a 0x1e0 byte vendor header followed by a Legacy uImage.
+# U-Boot reads the selected slot, validates the slot header CRC at 0x118 and
+# the uImage CRC at 0x60, and retries the other slot once if the image is
+# invalid.  It does NOT revert on a kernel panic/hang, so this updater only
+# ever writes the inactive slot, verifies it from NAND, and only then patches
+# BootImageNum in "others".  Original stock kernel1 (slot 1, version V1.x) is
+# protected as the recovery slot unless /etc/sk-d743s/allow-overwrite-stock
+# exists (explicit opt-in after preserving the stock backup elsewhere).
+#
+# Note: stock U-Boot boots only the raw kernel slot, not a UBI kernel volume.
+# Until a persistent rootfs/overlay partition is designed, the slot kernel
+# must therefore be self-contained (initramfs).  This updater intentionally
+# does not write any rootfs/UBI/calibration partition.
+# ---------------------------------------------------------------------------
+
+SKD_SLOT_HDR_SIZE=480
+SKD_SLOT_SIZE=33554432
+SKD_SLOT_MAGIC="999999994444444455555555aaaaaaaa"
+SKD_UIMAGE_MAGIC="27051956"
+SKD_STOCK_HDR_PREFIX="56312e"	# "V1." in ASCII hex
+SKD_OTHERS_KEY_HEX="426f6f74496d6167654e756d3d3078"	# "BootImageNum=0x"
+
+skd_mtd_attr() { # <partname> <attr> -> prints integer
+	local idx
+	idx=$(find_mtd_index "$1") || return 1
+	[ -n "$idx" ] || return 1
+	cat "/sys/class/mtd/mtd$idx/$2" 2>/dev/null
+}
+
+skd_layout_check() {
+	[ "$(skd_mtd_attr kernel0 offset)" = "2097152" ] && \
+	[ "$(skd_mtd_attr kernel0 size)" = "33554432" ] && \
+	[ "$(skd_mtd_attr kernel1 offset)" = "35651584" ] && \
+	[ "$(skd_mtd_attr kernel1 size)" = "33554432" ] && \
+	[ "$(skd_mtd_attr others offset)" = "69206016" ] && \
+	[ "$(skd_mtd_attr others size)" = "6291456" ] && \
+	[ "$(skd_mtd_attr kernel0 erasesize)" = "131072" ]
+}
+
+skd_crc32_hex() {
+	gzip -c | tail -c 8 | dd bs=4 count=1 2>/dev/null | \
+		hexdump -v -e '4/1 "%02x"'
+}
+
+# gzip stores the CRC32 in little-endian byte order; Legacy uImage headers
+# store their header CRC in big-endian byte order.
+skd_rev32_hex() {
+	printf '%s' "$1" | sed 's/^\(..\)\(..\)\(..\)\(..\)$/\4\3\2\1/'
+}
+
+skd_hex_at() { # <file> <offset> <count>
+	dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | \
+		hexdump -v -e '1/1 "%02x"'
+}
+
+skd_u32_at() { # <file> <offset> -> decimal host-endian uint32
+	dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | \
+		hexdump -v -e '1/4 "%u"'
+}
+
+skd_file_crc_range_hex() { # <file> <skip> <len>
+	local f="$1" skip="$2" len="$3"
+
+	if [ $((skip % 4)) -eq 0 ] && [ $((len % 4)) -eq 0 ]; then
+		dd if="$f" bs=4 skip=$((skip / 4)) count=$((len / 4)) 2>/dev/null
+	else
+		dd if="$f" bs=1 skip="$skip" count="$len" 2>/dev/null
+	fi | skd_crc32_hex
+}
+
+skd_dev_uimage_crc_hex() { # <mtd char dev> <uimage len>; uImage starts at 0x1e0
+	local dev="$1" len="$2" n r
+
+	n=$((len / 480))
+	r=$((len % 480))
+	if [ "$r" -eq 0 ]; then
+		dd if="$dev" bs=480 skip=1 count="$n" 2>/dev/null | skd_crc32_hex
+	else
+		{
+			dd if="$dev" bs=480 skip=1 count="$n" 2>/dev/null
+			dd if="$dev" bs=1 skip=$((480 + n * 480)) count="$r" 2>/dev/null
+		} | skd_crc32_hex
+	fi
+}
+
+skd_check_uimage_head() { # <file> <offset>
+	local f="$1" off="$2" tmp="/tmp/sk-uimghdr.$$" hcrc calc magic
+	[ "$(skd_hex_at "$f" "$off" 4)" = "$SKD_UIMAGE_MAGIC" ] || {
+		echo "SK-D743S: kernel has no Legacy uImage magic at +0x1e0" >&2
+		return 1
+	}
+	dd if="$f" bs=1 skip="$off" count=64 of="$tmp" 2>/dev/null
+	[ "$(wc -c < "$tmp")" -eq 64 ] || { rm -f "$tmp"; return 1; }
+	printf '\000\000\000\000' |
+		dd of="$tmp" bs=1 seek=4 conv=notrunc 2>/dev/null
+	hcrc=$(skd_hex_at "$f" $((off + 4)) 4)
+	calc=$(skd_rev32_hex "$(dd if="$tmp" bs=1 count=64 2>/dev/null | skd_crc32_hex)")
+	rm -f "$tmp"
+	[ "$hcrc" = "$calc" ] || {
+		echo "SK-D743S: uImage header CRC mismatch" >&2
+		return 1
+	}
+	return 0
+}
+
+skd_check_slot_file() { # <slot image file>
+	local f="$1" size total ulen off hcrc calc uimcrc magic
+	[ -f "$f" ] || return 1
+	size=$(wc -c < "$f")
+	magic=$(skd_hex_at "$f" 0 16)
+	[ "$magic" = "$SKD_SLOT_MAGIC" ] || {
+		echo "SK-D743S: slot header magic mismatch" >&2
+		return 1
+	}
+	total=$(skd_u32_at "$f" 84)	# 0x54
+	ulen=$(skd_u32_at "$f" 88)	# 0x58
+	off=$(skd_u32_at "$f" 92)	# 0x5c
+	[ "$off" = "$SKD_SLOT_HDR_SIZE" ] || {
+		echo "SK-D743S: slot uImage offset is not 0x1e0" >&2
+		return 1
+	}
+	[ "$ulen" -ge 64 ] || return 1
+	[ "$total" = $((SKD_SLOT_HDR_SIZE + ulen)) ] || {
+		echo "SK-D743S: slot header total length is inconsistent" >&2
+		return 1
+	}
+	[ "$size" -eq "$total" ] || {
+		echo "SK-D743S: kernel file size does not match slot header length" >&2
+		return 1
+	}
+	[ "$total" -le "$SKD_SLOT_SIZE" ] && \
+		[ $(( ((total + 15) / 16) * 16 )) -le "$SKD_SLOT_SIZE" ] || {
+		echo "SK-D743S: slot image (including U-Boot aligned read) exceeds 32 MiB" >&2
+		return 1
+	}
+	hcrc=$(skd_hex_at "$f" 280 4)	# 0x118
+	calc=$(dd if="$f" bs=1 skip=20 count=260 2>/dev/null | skd_crc32_hex)
+	[ "$hcrc" = "$calc" ] || {
+		echo "SK-D743S: slot header CRC mismatch" >&2
+		return 1
+	}
+	uimcrc=$(skd_hex_at "$f" 96 4)	# 0x60
+	calc=$(skd_file_crc_range_hex "$f" 480 "$ulen")
+	[ "$uimcrc" = "$calc" ] || {
+		echo "SK-D743S: slot uImage CRC mismatch" >&2
+		return 1
+	}
+	skd_check_uimage_head "$f" 480 || return 1
+	return 0
+}
+
+skd_others_head_file() { # <mtd char dev> <output file>; read first 512 bytes
+	dd if="$1" bs=512 count=1 of="$2" 2>/dev/null
+	[ "$(wc -c < "$2")" -eq 512 ]
+}
+
+skd_others_file_key_offset() { # <file> -> byte offset of BootImageNum hex value
+	local f="$1" hex pos
+	hex=$(dd if="$f" bs=1 count=512 2>/dev/null | \
+		hexdump -v -e '1/1 "%02x"')
+	pos=$(awk -v h="$hex" -v p="$SKD_OTHERS_KEY_HEX" \
+		'BEGIN { print index(h, p) }')
+	[ -n "$pos" ] && [ "$pos" -gt 0 ] || return 1
+	echo $(( (pos - 1) / 2 + 15 ))
+}
+
+skd_others_parse_file() { # <file with first 512 bytes> -> prints 0/1
+	local f="$1" voff digits
+	voff=$(skd_others_file_key_offset "$f") || return 1
+	digits=$(dd if="$f" bs=1 skip="$voff" count=8 2>/dev/null)
+	case "$digits" in
+	0x*|*[!0-9a-fA-F]*) return 1 ;;
+	esac
+	case "$digits" in
+	00000000) echo 0 ;;
+	00000001) echo 1 ;;
+	*) return 1 ;;
+	esac
+}
+
+skd_others_bootnum() {
+	local idx dev tmp val
+	idx=$(find_mtd_index others) || return 1
+	[ -n "$idx" ] || return 1
+	dev="/dev/mtd$idx"
+	[ -c "$dev" ] || return 1
+	tmp="/tmp/sk-others-head.$$"
+	skd_others_head_file "$dev" "$tmp" || { rm -f "$tmp"; return 1; }
+	val=$(skd_others_parse_file "$tmp" 2>/dev/null)
+	rm -f "$tmp"
+	[ -n "$val" ] && echo "$val"
+}
+
+skd_part_read_head() { # <partname> <dest 0x1e0 file>
+	local idx dev
+	idx=$(find_mtd_index "$1") || return 1
+	[ -n "$idx" ] || return 1
+	dev="/dev/mtd$idx"
+	[ -c "$dev" ] || return 1
+	dd if="$dev" bs=1 count=480 of="$2" 2>/dev/null
+	[ "$(wc -c < "$2")" -eq 480 ]
+}
+
+skd_part_is_stock() { # <partname>
+	local tmp="/tmp/sk-stockhdr.$$" rc=1 magic prefix
+	if skd_part_read_head "$1" "$tmp"; then
+		magic=$(skd_hex_at "$tmp" 0 16)
+		prefix=$(skd_hex_at "$tmp" 36 3)
+		if [ "$magic" = "$SKD_SLOT_MAGIC" ] && \
+		   [ "$prefix" = "$SKD_STOCK_HDR_PREFIX" ]; then
+			rc=0
+		fi
+	fi
+	rm -f "$tmp"
+	return $rc
+}
+
+skd_part_valid() { # <partname>: validate header + full uImage CRC from NAND
+	local part="$1" idx dev tmp total ulen off hcrc calc uimcrc uimhead
+	idx=$(find_mtd_index "$part") || return 1
+	[ -n "$idx" ] || return 1
+	dev="/dev/mtd$idx"
+	tmp="/tmp/sk-validhdr.$$"
+	skd_part_read_head "$part" "$tmp" || { rm -f "$tmp"; return 1; }
+	[ "$(skd_hex_at "$tmp" 0 16)" = "$SKD_SLOT_MAGIC" ] || { rm -f "$tmp"; return 1; }
+	total=$(skd_u32_at "$tmp" 84)
+	ulen=$(skd_u32_at "$tmp" 88)
+	off=$(skd_u32_at "$tmp" 92)
+	[ "$off" = "$SKD_SLOT_HDR_SIZE" ] && [ "$ulen" -ge 64 ] && \
+		[ "$total" = $((SKD_SLOT_HDR_SIZE + ulen)) ] && \
+		[ "$total" -le "$SKD_SLOT_SIZE" ] && \
+		[ $(( ((total + 15) / 16) * 16 )) -le "$SKD_SLOT_SIZE" ] || { rm -f "$tmp"; return 1; }
+	hcrc=$(skd_hex_at "$tmp" 280 4)
+	calc=$(dd if="$tmp" bs=1 skip=20 count=260 2>/dev/null | skd_crc32_hex)
+	[ "$hcrc" = "$calc" ] || { rm -f "$tmp"; return 1; }
+	uimcrc=$(skd_hex_at "$tmp" 96 4)
+	uimhead="/tmp/sk-validuimg.$$"
+	dd if="$dev" bs=1 skip=480 count=64 of="$uimhead" 2>/dev/null
+	[ "$(wc -c < "$uimhead")" -eq 64 ] || { rm -f "$tmp" "$uimhead"; return 1; }
+	[ "$(skd_hex_at "$uimhead" 0 4)" = "$SKD_UIMAGE_MAGIC" ] || { rm -f "$tmp" "$uimhead"; return 1; }
+	hcrc=$(skd_hex_at "$uimhead" 4 4)
+	printf '\000\000\000\000' | dd of="$uimhead" bs=1 seek=4 conv=notrunc 2>/dev/null
+	calc=$(skd_rev32_hex "$(dd if="$uimhead" bs=1 count=64 2>/dev/null | skd_crc32_hex)")
+	[ "$hcrc" = "$calc" ] || { rm -f "$tmp" "$uimhead"; return 1; }
+	rm -f "$tmp" "$uimhead"
+	calc=$(skd_dev_uimage_crc_hex "$dev" "$ulen")
+	[ "$uimcrc" = "$calc" ]
+}
+
+skd_others_set_bootnum() { # <0|1>
+	local target="$1" idx dev blk tmp voff new positions
+	[ "$target" = "0" ] || [ "$target" = "1" ] || return 1
+	idx=$(find_mtd_index others) || return 1
+	[ -n "$idx" ] || return 1
+	dev="/dev/mtd$idx"
+	[ -c "$dev" ] || return 1
+	blk="/tmp/sk-others.$$"
+	tmp="/tmp/sk-others-head.$$"
+	# Preserve the complete first 128 KiB erase block; only BootImageNum's
+	# eight hex digits are changed.  The rest of the 6 MiB partition is not
+	# touched (mtd only writes the 128 KiB file from offset 0).
+	dd if="$dev" bs=131072 count=1 of="$blk" 2>/dev/null
+	[ "$(wc -c < "$blk")" -eq 131072 ] || { rm -f "$blk"; return 1; }
+	dd if="$blk" bs=1 count=512 of="$tmp" 2>/dev/null
+	voff=$(skd_others_file_key_offset "$tmp") || { rm -f "$blk" "$tmp"; return 1; }
+	rm -f "$tmp"
+	new=$(printf '%08x' "$target")
+	printf '%s' "$new" | dd of="$blk" bs=1 seek="$voff" conv=notrunc 2>/dev/null
+	# Sanity-check the patched block before erasing/writing NAND.
+	[ "$(skd_others_parse_file "$blk" 2>/dev/null)" = "$target" ] || {
+		rm -f "$blk"; return 1
+	}
+	mtd write "$blk" others || { rm -f "$blk"; return 1; }
+	rm -f "$blk"
+	sync
+	[ "$(skd_others_bootnum 2>/dev/null)" = "$target" ]
+}
+
+skd_upgrade_failed() {
+	sync
+	echo "sysupgrade failed"
+	umount -a
+	reboot -f
+}
+
+skd_do_upgrade() { # <sysupgrade tar>
+	local tar_file="$1" board_dir kernel ktmp bootnum active target target_part
+
+	skd_layout_check || skd_upgrade_failed
+	ktmp="/tmp/sk-kernel.$$"
+	board_dir=$(tar tf "$tar_file" | grep -m 1 '^sysupgrade-.*/$')
+	[ -n "$board_dir" ] || skd_upgrade_failed
+	kernel="${board_dir%/}/kernel"
+	tar xf "$tar_file" "$kernel" -O > "$ktmp" 2>/dev/null || skd_upgrade_failed
+	skd_check_slot_file "$ktmp" || skd_upgrade_failed
+
+	bootnum=$(skd_others_bootnum 2>/dev/null)
+	case "$bootnum" in 0|1) ;; *) bootnum=0 ;; esac
+	active="$bootnum"
+	# U-Boot falls back to the other slot when the selected image is invalid;
+	# mirror that fallback when choosing the really active slot.
+	if ! skd_part_valid "kernel$active"; then
+		if skd_part_valid "kernel$((1 - active))"; then
+			active=$((1 - active))
+		fi
+	fi
+	target=$((1 - active))
+	target_part="kernel$target"
+
+	if [ "$target_part" = "kernel1" ] && skd_part_is_stock kernel1 && \
+	   [ ! -e /etc/sk-d743s/allow-overwrite-stock ]; then
+		rm -f "$ktmp"
+		echo "SK-D743S: refusing to overwrite stock fallback slot kernel1" >&2
+		echo "SK-D743S: remove/disable this guard only after storing a stock backup" >&2
+		skd_upgrade_failed
+	fi
+
+	echo "SK-D743S: writing slot $target ($target_part)"
+	mtd write "$ktmp" "$target_part" || { rm -f "$ktmp"; skd_upgrade_failed; }
+	rm -f "$ktmp"
+	sync
+	if ! skd_part_valid "$target_part"; then
+		echo "SK-D743S: readback validation failed; BootImageNum left unchanged" >&2
+		skd_upgrade_failed
+	fi
+	if ! skd_others_set_bootnum "$target"; then
+		echo "SK-D743S: failed to update BootImageNum; BootImageNum left on old slot" >&2
+		skd_upgrade_failed
+	fi
+	sync
+	echo "SK-D743S: slot $target written and verified; BootImageNum=$target; rebooting"
+	umount -a
+	reboot -f
+}
+
+skd_check_image() {
+	local tar_file="$1" board_dir kernel ktmp rc
+	[ "$#" -eq 1 ] || return 1
+	[ "$(get_magic_long "$tar_file")" = "73797375" ] || {
+		echo "Invalid image: expected a sysupgrade tar archive" >&2
+		return 1
+	}
+	nand_do_platform_check "skyworth_sk-d743s" "$tar_file" || return 1
+	board_dir=$(tar tf "$tar_file" | grep -m 1 '^sysupgrade-.*/$')
+	case "$board_dir" in
+	sysupgrade-skyworth_sk-d743s/|sysupgrade-skyworth,sk-d743s/) ;;
+	*)
+		echo "Invalid image: unexpected sysupgrade archive directory" >&2
+		return 1
+		;;
+	esac
+	skd_layout_check || {
+		echo "SK-D743S: unexpected MTD layout; refusing to write flash" >&2
+		return 1
+	}
+	ktmp="/tmp/sk-check-kernel.$$"
+	tar xf "$tar_file" "${board_dir%/}/kernel" -O > "$ktmp" 2>/dev/null || {
+		rm -f "$ktmp"
+		echo "Invalid image: failed to extract kernel" >&2
+		return 1
+	}
+	skd_check_slot_file "$ktmp"
+	rc=$?
+	rm -f "$ktmp"
+	return $rc
+}
+
 platform_check_image() {
 	local board=$(board_name)
 
@@ -231,12 +606,18 @@ platform_check_image() {
 		return $?
 		;;
 	skyworth,sk-d743s)
-		# Phase 1 only provides a buildable target skeleton. The stock
-		# U-Boot Skyworth slot header and A/B slot update path have not
-		# been validated on this board yet, so never let sysupgrade
-		# write to this board's flash.
-		echo "SK-D743S: firmware flashing is not supported yet"
-		return 1
+		# The guarded slot updater below is kept for later hardware
+		# validation, but remains locked off by default. Even optional
+		# logic must not write flash until the stock U-Boot slot boot,
+		# sysupgrade path and NAND write/readback have been verified on
+		# the real unit.
+		if [ ! -e /etc/sk-d743s/allow-sysupgrade ]; then
+			echo "SK-D743S: firmware flashing is disabled until verified on hardware"
+			echo "SK-D743S: create /etc/sk-d743s/allow-sysupgrade only after RAM-boot validation"
+			return 74
+		fi
+		skd_check_image "$1"
+		return $?
 		;;
 	esac
 
@@ -249,6 +630,14 @@ platform_do_upgrade() {
 	case "$board" in
 	zte,zxhn-h3600)
 		h3600_do_upgrade "$1"
+		;;
+	skyworth,sk-d743s)
+		if [ ! -e /etc/sk-d743s/allow-sysupgrade ]; then
+			echo "SK-D743S: refusing to write flash (missing /etc/sk-d743s/allow-sysupgrade)" >&2
+			skd_upgrade_failed
+			return 1
+		fi
+		skd_do_upgrade "$1"
 		;;
 	*)
 		default_do_upgrade "$1"

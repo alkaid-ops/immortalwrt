@@ -98,24 +98,45 @@ static int zx279128s_pcie_host_init(struct dw_pcie_rp *pp)
 	int ret;
 
 	/*
-	 * The board lines reset a device that can sit behind both controllers
-	 * (the MT7915 of the H3600 uses both). The first controller to start
-	 * resets and releases it; the second must not reset it again.
+	 * Two board reset models:
+	 *  - H3600: one device (MT7915) sits behind both controllers, with
+	 *    shared reset + enable lines. The first controller to start pulses
+	 *    and enables them; the second must not toggle them again.
+	 *  - SK-D743S: each controller has its own reset line (GPIO52 = pcie0,
+	 *    GPIO54 = pcie1, both active low, no enable line), as in the stock
+	 *    wifi_pcie_reset() function and boot log. Pulse the controller's
+	 *    own line here.
 	 */
 	mutex_lock(&zx279128s_board_lock);
-	if (!zx279128s_board_released && (pcie->reset || pcie->enable)) {
+	if (pcie->reset && pcie->enable) {
+		if (!zx279128s_board_released) {
+			ret = gpiod_direction_output(pcie->reset, 1);
+			if (ret)
+				goto err_unlock;
+			ret = gpiod_direction_output(pcie->enable, 0);
+			if (ret)
+				goto err_unlock;
+			msleep(100);
+			/* 6.12: gpiod_set_value_cansleep() returns void */
+			gpiod_set_value_cansleep(pcie->reset, 0);
+			gpiod_set_value_cansleep(pcie->enable, 1);
+			msleep(200);
+			zx279128s_board_released = true;
+		}
+	} else if (pcie->reset) {
 		ret = gpiod_direction_output(pcie->reset, 1);
 		if (ret)
 			goto err_unlock;
+		msleep(100);
+		gpiod_set_value_cansleep(pcie->reset, 0);
+		msleep(200);
+	} else if (pcie->enable) {
 		ret = gpiod_direction_output(pcie->enable, 0);
 		if (ret)
 			goto err_unlock;
 		msleep(100);
-		/* 6.12: gpiod_set_value_cansleep() returns void */
-		gpiod_set_value_cansleep(pcie->reset, 0);
 		gpiod_set_value_cansleep(pcie->enable, 1);
 		msleep(200);
-		zx279128s_board_released = true;
 	}
 
 	ret = phy_init(pcie->phy);

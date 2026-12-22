@@ -61,7 +61,7 @@ Signed-off-by: Navid Ghahremani <ghahramani.navid@gmail.com>
 +	};
 +
 +
-+	soc {
++	soc: soc {
 +		#address-cells = <1>;
 +		#size-cells = <1>;
 +		compatible = "simple-bus";

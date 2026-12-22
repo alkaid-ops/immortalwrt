@@ -3,6 +3,17 @@
 include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/image.mk
 
+# Wrap a Legacy uImage in the Skyworth/ZXIC 0x1e0-byte kernel slot header
+# accepted by the stock SK-D743S U-Boot 2013.04 (see sk_slot.py for the
+# layout verified byte-for-byte against mtd3/mtd6 and U-Boot disassembly).
+# Run this after "uImage none" (or "uImage-ramboot") and before check-size.
+define Build/sk-slot-header
+	python3 $(TOPDIR)/target/linux/sanechips/image/sk_slot.py pack \
+		--uimage $@ --output $@.new --version OWRT \
+		$(if $(SOURCE_DATE_EPOCH),--epoch $(SOURCE_DATE_EPOCH),)
+	mv $@.new $@
+endef
+
 # cspboot only boots a kernel that starts with the 32-byte ZTE slot marker.
 define Build/zte-slot-marker
 	( printf '\063\063\063\063\314\314\314\314\210\210\210\210\335\335\335\335'; \
@@ -59,27 +70,34 @@ TARGET_DEVICES += zte_zxhn-h3600
 
 # Skyworth SK-D743S (ZX279128S, 512 MiB DDR4, 256 MiB W25N02KV SPI NAND).
 #
-# Boot format (from the read-only backup of kernel0/kernel1 and the vendor
-# U-Boot log): the stock U-Boot 2013.04 selects kernel0 (0x200000) or kernel1
-# (0x2200000) from "BootImageNum" in the first bytes of the "others" partition.
-# Each 32 MiB slot starts with a 0x1e0-byte Skyworth/ZXIC vendor header; a
-# Legacy uImage is at slot+0x1e0 and is loaded to 0x40008000. The observed
-# vendor header has magic 99999999 44444444 55555555 aaaaaaaa, total length at
-# 0x54, uImage length at 0x58, 0x1e0 at 0x5c and CRC32(uImage) at 0x60, but
-# its remaining fields/validation rules have not been verified in U-Boot yet.
-# Therefore the phase-1 image is only a plain legacy uImage; platform.sh
-# refuses to flash this board until the vendor header and slot update path are
-# implemented and tested through U-Boot RAM boot.
+# Boot format (verified from the read-only backup of kernel0/kernel1 and the
+# vendor U-Boot 2013.04 disassembly): U-Boot selects kernel0 (0x200000) or
+# kernel1 (0x2200000) from "BootImageNum" in the first bytes of "others",
+# scans 128 KiB blocks for the slot header magic and validates header
+# CRC32(0x14..0x117) (offset 0x118) and CRC32(uImage) (offset 0x60). Each
+# 32 MiB slot starts with this 0x1e0-byte Skyworth/ZXIC header; the Legacy
+# uImage at slot+0x1e0 is loaded to 0x40008000 (or 0x48008000 for the
+# initramfs RAM-boot variant). U-Boot retries the other slot once on a
+# header/uImage failure, but does NOT fall back on a kernel panic or hang.
+#
+# Stock U-Boot only boots the raw kernel slot (there is no UBI kernel volume),
+# so phase 1 uses a self-contained initramfs slot kernel. Both the standalone
+# initramfs slot image (...-initramfs.uImage) and the "kernel" member of the
+# sysupgrade tar contain that same slot-wrapped initramfs image. platform.sh
+# keeps flashing disabled until hardware validation and an explicit guard file.
 define Device/skyworth_sk-d743s
   DEVICE_VENDOR := Skyworth
   DEVICE_MODEL := SK-D743S
   DEVICE_DTS := zx279128s-skyworth-sk-d743s
   DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap \
-	kmod-usb3 kmod-usb-dwc3-of-simple
+	kmod-usb3 kmod-usb-dwc2 kmod-usb-dwc3-of-simple
   KERNEL_SIZE := 32768k
-  KERNEL := kernel-bin | append-dtb | uImage none | check-size $$(KERNEL_SIZE)
+  KERNEL := kernel-bin | append-dtb | uImage none | sk-slot-header | \
+	check-size $$(KERNEL_SIZE)
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | uImage-ramboot | sk-slot-header
   IMAGES := sysupgrade.bin
-  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  IMAGE/sysupgrade.bin := append-image-stage initramfs.uImage | \
+	sysupgrade-tar kernel=$$$$@ | append-metadata
 endef
 TARGET_DEVICES += skyworth_sk-d743s
 

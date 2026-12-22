@@ -1,0 +1,38 @@
+--- a/drivers/tty/serial/amba-pl011.c
++++ b/drivers/tty/serial/amba-pl011.c
+@@ -2634,6 +2634,35 @@
+ 
+ OF_EARLYCON_DECLARE(pl011, "arm,sbsa-uart", pl011_early_console_setup);
+ 
++static void pl011_putc_zx(struct uart_port *port, unsigned char c)
++{
++	while (readl(port->membase + ZX_UART011_FR) & UART01x_FR_TXFF)
++		cpu_relax();
++	writel(c, port->membase + ZX_UART011_DR);
++	while (readl(port->membase + ZX_UART011_FR) & ZX_UART01x_FR_BUSY)
++		cpu_relax();
++}
++
++static void pl011_early_write_zx(struct console *con, const char *s, unsigned int n)
++{
++	struct earlycon_device *dev = con->data;
++
++	uart_console_write(&dev->port, s, n, pl011_putc_zx);
++}
++
++static int __init pl011_zx_early_console_setup(struct earlycon_device *device,
++					       const char *opt)
++{
++	if (!device->port.membase)
++		return -ENODEV;
++
++	device->con->write = pl011_early_write_zx;
++	return 0;
++}
++
++EARLYCON_DECLARE(zxuart, pl011_zx_early_console_setup);
++
++
+ /*
+  * On Qualcomm Datacenter Technologies QDF2400 SOCs affected by
+  * Erratum 44, traditional earlycon can be enabled by specifying

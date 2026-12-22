@@ -1,0 +1,83 @@
+--- a/drivers/tty/serial/amba-pl011.c
++++ b/drivers/tty/serial/amba-pl011.c
+@@ -2329,13 +2329,34 @@
+ 
+ #ifdef CONFIG_SERIAL_AMBA_PL011_CONSOLE
+ 
++static void pl011_zte_wait_tx_ready(struct uart_amba_port *uap)
++{
++	unsigned int timeout = 2000;
++
++	while ((pl011_read(uap, REG_FR) & UART01x_FR_TXFF) && timeout--)
++		udelay(10);
++}
++
++static void pl011_zte_wait_not_busy(struct uart_amba_port *uap)
++{
++	unsigned int timeout = 2000;
++
++	while (((pl011_read(uap, REG_FR) ^ uap->vendor->inv_fr) &
++		uap->vendor->fr_busy) && timeout--)
++		udelay(10);
++}
++
+ static void pl011_console_putchar(struct uart_port *port, unsigned char ch)
+ {
+ 	struct uart_amba_port *uap =
+ 	    container_of(port, struct uart_amba_port, port);
+ 
+-	while (pl011_read(uap, REG_FR) & UART01x_FR_TXFF)
+-		cpu_relax();
++	if (uap->vendor == &vendor_zte) {
++		pl011_zte_wait_tx_ready(uap);
++	} else {
++		while (pl011_read(uap, REG_FR) & UART01x_FR_TXFF)
++			cpu_relax();
++	}
+ 	pl011_write(ch, uap, REG_DR);
+ }
+ 
+@@ -2371,9 +2392,13 @@
+ 	 *	TCR. Allow feature register bits to be inverted to work around
+ 	 *	errata.
+ 	 */
+-	while ((pl011_read(uap, REG_FR) ^ uap->vendor->inv_fr)
+-						& uap->vendor->fr_busy)
+-		cpu_relax();
++	if (uap->vendor == &vendor_zte) {
++		pl011_zte_wait_not_busy(uap);
++	} else {
++		while ((pl011_read(uap, REG_FR) ^ uap->vendor->inv_fr)
++							& uap->vendor->fr_busy)
++			cpu_relax();
++	}
+ 	if (!uap->vendor->always_enabled)
+ 		pl011_write(old_cr, uap, REG_CR);
+ 
+@@ -2463,6 +2488,26 @@
+ 			pl011_console_get_options(uap, &baud, &parity, &bits);
+ 	}
+ 
++	if (uap->vendor == &vendor_zte) {
++		unsigned int cr;
++
++		/*
++		 * Drain active earlycon TX before uart_set_options() updates
++		 * IBRD/FBRD/LCRH/CR, and ensure UARTEN|TXE remain asserted for
++		 * subsequent console writes.
++		 */
++		pl011_zte_wait_not_busy(uap);
++		ret = uart_set_options(&uap->port, co, baud, parity, bits, flow);
++		if (ret)
++			return ret;
++		cr = pl011_read(uap, REG_CR);
++		if ((cr & (UART01x_CR_UARTEN | UART011_CR_TXE)) !=
++		    (UART01x_CR_UARTEN | UART011_CR_TXE))
++			pl011_write(cr | UART01x_CR_UARTEN | UART011_CR_TXE,
++				    uap, REG_CR);
++		return 0;
++	}
++
+ 	return uart_set_options(&uap->port, co, baud, parity, bits, flow);
+ }
+ 

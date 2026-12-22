@@ -5,7 +5,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g1425mb-voip
 PKG_VERSION:=1.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-2.0-only
 PKGARCH:=all
 
@@ -36,11 +36,12 @@ endef
 
 define Package/g1425mb-voip/install
 	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/uci-defaults \
-		$(1)/usr/share/g1425mb-voip
+		$(1)/usr/share/g1425mb-voip $(1)/lib/upgrade/keep.d
 	$(INSTALL_BIN) ./files/g1425mb-voip.init $(1)/etc/init.d/g1425mb-voip
 	$(INSTALL_BIN) ./files/95-g1425mb-voip.uci-defaults $(1)/etc/uci-defaults/95-g1425mb-voip
 	$(INSTALL_DATA) ./files/extensions.conf $(1)/usr/share/g1425mb-voip/extensions.conf
 	$(INSTALL_DATA) ./files/pjsip.conf $(1)/usr/share/g1425mb-voip/pjsip.conf
+	$(INSTALL_DATA) ./files/keep.d/g1425mb-voip $(1)/lib/upgrade/keep.d/g1425mb-voip
 endef
 
 $(eval $(call BuildPackage,g1425mb-voip))

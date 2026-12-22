@@ -21,14 +21,19 @@ start() {
 
 	/etc/init.d/asterisk start
 
-	# chan_en75xx can lose the race with the device registration at
-	# Asterisk startup. Load it only if it is not already running, to
-	# avoid the "already loaded" warning on a clean boot.
-	sleep 2
-	if ! asterisk -rx "module show like chan_en75xx" 2>/dev/null | \
-	     grep -qE 'chan_en75xx\.so.*[0-9][[:space:]]+Running[[:space:]]'; then
+	# chan_en75xx can lose the race with the device registration and
+	# with the Asterisk CLI socket at startup. Retry until the channel
+	# driver answers the "en75xx show lines" CLI command.
+	i=0
+	while [ "$i" -lt 30 ]; do
+		if asterisk -rx "en75xx show lines" 2>/dev/null | \
+		     grep -q '^0[[:space:]]'; then
+			break
+		fi
 		asterisk -rx "module load chan_en75xx.so" >/dev/null 2>&1
-	fi
+		sleep 1
+		i=$((i + 1))
+	done
 }
 
 stop() {

@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Navid Ghahremani <ghahramani.navid@gmail.com>
+Date: Mon, 12 Oct 2026 07:51:44 +0100
+Subject: [PATCH] usb: dwc3: of-simple: Add ZTE ZX279128S
+
+6.12 backport of the ZTE ZX279128S DWC3 board glue using the existing
+dwc3-of-simple driver (dwc3-generic-plat does not exist in 6.12).
+---
+--- a/drivers/usb/dwc3/dwc3-of-simple.c
++++ b/drivers/usb/dwc3/dwc3-of-simple.c
+@@ -173,6 +173,7 @@ static const struct of_device_id of_dwc3_simple_match[] = {
+ 	{ .compatible = "hisilicon,hi3670-dwc3" },
+ 	{ .compatible = "hisilicon,hi3798mv200-dwc3" },
+ 	{ .compatible = "intel,keembay-dwc3" },
++	{ .compatible = "zte,zx279128s-dwc3" },
+ 	{ /* Sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, of_dwc3_simple_match);

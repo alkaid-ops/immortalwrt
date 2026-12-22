@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Skyworth SK-D743S (China Mobile GPON gateway, ZTE/Sanechips ZX279128S)
+ *
+ * Hardware facts taken from the vendor cold-boot serial log, the read-only
+ * flash backup and the stock DTB (/sys/firmware/fdt):
+ *  - ZX279128S, dual Cortex-A9 (CPU features: no VFP, no NEON), 512 MiB DDR4
+ *    at 0x40000000
+ *  - Winbond W25N02KV SPI NAND (256 MiB, 2 KiB pages, 128 KiB erase blocks)
+ *  - console on the ZTE PL011-compatible UART0 at 0x94404000 (ttyAMA0,
+ *    GIC SPI 11 = Linux IRQ 43)
+ *  - PCIe0: MT7613BEN (14c3:7663), PCIe1: MT7603EN (14c3:7603)
+ *
+ * Mainline vs. stock DTB notes: the stock DTB uses compatible/enable-method
+ * "zte,zx279128-smp" and vendor nodes (zte,ZX279127-*); this port uses the
+ * mainline zx279128s platform and split PL011 serial nodes. The stock DTB has
+ * no LED/button/GPIO or WiFi reset description and no flash partition child.
+ *
+ * Only the hardware that is described and verified enough for the phase-1
+ * bring-up is enabled here. The internal Ethernet switch / GPON MAC, PCIe
+ * Wi-Fi (reset/enable pins still need to be confirmed; vendor boot messages
+ * mention GPIOs 52 and 54), USB and LEDs/buttons are left disabled until their
+ * board wiring has been established (see PORT-PLAN.md). They must not be
+ * guessed.
+ */
+
+/dts-v1/;
+
+#include "zte/zx279128s.dtsi"
+
+/ {
+	model = "Skyworth SK-D743S";
+	compatible = "skyworth,sk-d743s", "zte,zx279128s";
+
+	aliases {
+		serial0 = &serial0;
+		serial1 = &serial1;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x20000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Kernel log and oops records that survive a reboot. Keep it
+		 * in the lower 256 MiB that is always RAM and away from the
+		 * top of RAM, which the boot loader may use during a reboot.
+		 */
+		ramoops@4bf00000 {
+			compatible = "ramoops";
+			reg = <0x4bf00000 0x100000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			ecc-size = <16>;
+		};
+	};
+};
+
+&serial0 {
+	status = "okay";
+};
+
+&spifc {
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+		spi-rx-bus-width = <2>;
+		spi-tx-bus-width = <1>;
+
+		/*
+		 * MTD layout from the vendor kernel (all blocks 128 KiB).
+		 * The labels are the vendor ones, except "parameter tags" which
+		 * is spelled "parameter_tags" for script friendliness.
+		 *
+		 * The vendor "whole flash" partition is not described here;
+		 * it overlaps every other partition and is only a read-only
+		 * view of the complete NAND device.
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x00000000 0x00200000>;
+				read-only;
+			};
+
+			partition@200000 {
+				label = "kernel0";
+				reg = <0x00200000 0x02000000>;
+			};
+
+			partition@2200000 {
+				label = "kernel1";
+				reg = <0x02200000 0x02000000>;
+			};
+
+			partition@4200000 {
+				label = "others";
+				reg = <0x04200000 0x00600000>;
+			};
+
+			partition@4800000 {
+				label = "parameter_tags";
+				reg = <0x04800000 0x00400000>;
+			};
+
+			partition@4c00000 {
+				label = "usercfg";
+				reg = <0x04c00000 0x00800000>;
+			};
+
+			partition@5400000 {
+				label = "middleware";
+				reg = <0x05400000 0x00400000>;
+			};
+
+			partition@5800000 {
+				label = "wlan";
+				reg = <0x05800000 0x00400000>;
+			};
+
+			partition@5c00000 {
+				label = "phoneapp";
+				reg = <0x05c00000 0x00200000>;
+			};
+
+			partition@5e00000 {
+				label = "phoneapp1";
+				reg = <0x05e00000 0x00200000>;
+			};
+
+			partition@6000000 {
+				label = "osgi";
+				reg = <0x06000000 0x01e00000>;
+			};
+
+			partition@7e00000 {
+				label = "osgi1";
+				reg = <0x07e00000 0x01e00000>;
+			};
+
+			partition@9c00000 {
+				label = "plugin_data";
+				reg = <0x09c00000 0x06000000>;
+			};
+
+			partition@fc00000 {
+				label = "awifi";
+				reg = <0x0fc00000 0x00400000>;
+			};
+		};
+	};
+};

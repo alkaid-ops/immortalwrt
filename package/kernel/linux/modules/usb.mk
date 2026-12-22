@@ -577,6 +577,23 @@ endef
 $(eval $(call KernelPackage,usb-dwc3-octeon))
 
 
+define KernelPackage/usb-dwc3-of-simple
+  TITLE:=DWC3 simple OF glue layer
+  DEPENDS:=@USB_SUPPORT @TARGET_sanechips +kmod-usb-dwc3
+  KCONFIG:=CONFIG_USB_DWC3_OF_SIMPLE
+  FILES:= $(LINUX_DIR)/drivers/usb/dwc3/dwc3-of-simple.ko
+  AUTOLOAD:=$(call AutoProbe,dwc3-of-simple,1)
+  $(call AddDepends/usb)
+endef
+
+define KernelPackage/usb-dwc3-of-simple/description
+  This driver supports DesignWare USB3 controllers in simple SoC
+  integrations that only need their clocks and resets enabled.
+endef
+
+$(eval $(call KernelPackage,usb-dwc3-of-simple))
+
+
 define KernelPackage/usb-dwc3-qcom
   TITLE:=DWC3 Qualcomm USB driver
   DEPENDS:=@(TARGET_ipq40xx||TARGET_ipq806x||TARGET_qualcommax||TARGET_qualcommbe) +kmod-usb-dwc3

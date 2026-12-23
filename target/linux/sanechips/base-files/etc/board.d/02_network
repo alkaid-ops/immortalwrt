@@ -9,10 +9,8 @@ board=$(board_name)
 
 case "$board" in
 skyworth,sk-d743s)
-	# gmac/mdio are disabled in the board DTS: the reference GMAC at
-	# 0x92000000 overlaps the stock GPON block and the stock PHY addresses
-	# are not confirmed. No LAN/WAN netdevs exist yet; configure lan1..lan4
-	# here once Ethernet has been verified on hardware.
+	# 4 internal GEPHY ports: port3 (stock LAN4) is the WAN port.
+	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 	;;
 *)
 	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"

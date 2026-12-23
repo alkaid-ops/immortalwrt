@@ -51,6 +51,7 @@
 	compatible = "skyworth,sk-d743s", "zte,zx279128s";
 
 	aliases {
+		ethernet0 = &gmac;
 		serial0 = &serial0;
 		serial1 = &serial1;
 		i2c0 = &i2c0;
@@ -202,9 +203,22 @@
 				read-only;
 			};
 
+			/*
+			 * The former 32 MiB kernel0 slot is split in half: the
+			 * front 16 MiB holds the slot header + initramfs uImage
+			 * (currently ~9.7 MiB), while the tail 16 MiB is a UBI
+			 * partition whose rootfs_data volume holds the UBIFS
+			 * persistent overlay. Stock U-Boot still scans the raw
+			 * 0x200000 slot area and ignores the Linux-side split.
+			 */
 			partition@200000 {
 				label = "kernel0";
-				reg = <0x00200000 0x02000000>;
+				reg = <0x00200000 0x01000000>;
+			};
+
+			partition@1200000 {
+				label = "kernel0_data";
+				reg = <0x01200000 0x01000000>;
 			};
 
 			partition@2200000 {
@@ -220,6 +234,20 @@
 			partition@4800000 {
 				label = "parameter_tags";
 				reg = <0x04800000 0x00400000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					/* Factory base MAC; the WAN port uses base+1. */
+					macaddr_tag_sk: macaddr@3c18b2 {
+						compatible = "mac-base";
+						reg = <0x3c18b2 0x6>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
 			};
 
 			partition@4c00000 {
@@ -295,17 +323,67 @@
 };
 
 /*
- * Ethernet/MDIO deliberately stay disabled: the mainline gmac block at
- * 0x92000000 overlaps the stock GPON MAC (pon@92000000), and the stock board
- * uses internal GEPHY on switch ports 0..3 without confirming the mainline
- * MDIO PHY addresses. Enable only after checking the real hardware.
+ * Ethernet: four internal GEPHY ports (switch ports 0..3). The GPON driver is
+ * not used; gmac/switch provides the LAN ports plus the WAN port using the
+ * switch port that carries the currently connected cable (stock LAN4 = MAC/port 3).
+ * Internal GEPHY MDIO addresses follow the ZX279128S reference (10..13).
  */
 &mdio {
-	status = "disabled";
+	status = "okay";
+
+	phy10: ethernet-phy@a {
+		reg = <10>;
+	};
+	phy11: ethernet-phy@b {
+		reg = <11>;
+	};
+	phy12: ethernet-phy@c {
+		reg = <12>;
+	};
+	phy13: ethernet-phy@d {
+		reg = <13>;
+	};
 };
 
 &gmac {
-	status = "disabled";
+	status = "okay";
+};
+
+&gmac_port0 {
+	label = "lan1";
+	phy-handle = <&phy10>;
+	phy-mode = "internal";
+	nvmem-cells = <&macaddr_tag_sk 0>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+};
+
+&gmac_port1 {
+	label = "lan2";
+	phy-handle = <&phy11>;
+	phy-mode = "internal";
+	nvmem-cells = <&macaddr_tag_sk 0>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+};
+
+&gmac_port2 {
+	label = "lan3";
+	phy-handle = <&phy12>;
+	phy-mode = "internal";
+	nvmem-cells = <&macaddr_tag_sk 0>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+};
+
+/* Stock LAN4 / switch port3 is repurposed as the router WAN (DHCP client). */
+&gmac_port3 {
+	label = "wan";
+	phy-handle = <&phy13>;
+	phy-mode = "internal";
+	nvmem-cells = <&macaddr_tag_sk 1>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
 };
 
 &usb {

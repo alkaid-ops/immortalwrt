@@ -41,7 +41,7 @@ SLOT_MAGIC = struct.pack("<4I", 0x99999999, 0x44444444, 0x55555555, 0xAAAAAAAA)
 SLOT_HDR_SIZE = 0x1E0
 UIMAGE_HDR_SIZE = 0x40
 UIMAGE_MAGIC = b"\x27\x05\x19\x56"
-SLOT_SIZE = 0x2000000  # 32 MiB kernel0 / kernel1 partition
+SLOT_SIZE = 0x1000000  # 16 MiB kernel0 partition (tail half is rootfs_data)
 
 # Stock kernel1 (V1.1.0, mtd6.bin[0:0x1e0]) header template.  Dynamic fields
 # (version, lengths, CRCs, timestamp) are always overwritten by pack().
@@ -118,7 +118,7 @@ def make_header(uimage: bytes, version: str, timestamp: str) -> bytes:
     if total_len > SLOT_SIZE or ((total_len + 15) // 16) * 16 > SLOT_SIZE:
         raise ValueError(
             f"slot image of {total_len} bytes (16-byte aligned read "
-            f"{((total_len + 15) // 16) * 16}) exceeds 32 MiB kernel slot"
+            f"{((total_len + 15) // 16) * 16}) exceeds 16 MiB kernel0 slot"
         )
     h = bytearray(TEMPLATE)
     h[0x24:0x2C] = version_b.ljust(8, b"\0")

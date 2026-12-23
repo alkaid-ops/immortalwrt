@@ -81,20 +81,24 @@ TARGET_DEVICES += zte_zxhn-h3600
 # header/uImage failure, but does NOT fall back on a kernel panic or hang.
 #
 # Stock U-Boot only boots the raw kernel slot (there is no UBI kernel volume),
-# so phase 1 uses a self-contained initramfs slot kernel. Both the standalone
-# initramfs slot image (...-initramfs.uImage) and the "kernel" member of the
-# sysupgrade tar contain that same slot-wrapped initramfs image. platform.sh
-# keeps flashing disabled until hardware validation and an explicit guard file.
+# so phase 1 uses a self-contained initramfs slot kernel. The former 32 MiB
+# kernel0 slot is split into a 16 MiB kernel0 mount point (slot header +
+# uImage) and a 16 MiB rootfs_data JFFS2 partition for persistent settings.
+# Both the standalone initramfs slot image (...-initramfs.uImage) and the
+# "kernel" member of the sysupgrade tar contain that same slot-wrapped
+# initramfs image. platform.sh keeps flashing disabled until hardware
+# validation and an explicit guard file.
 define Device/skyworth_sk-d743s
   DEVICE_VENDOR := Skyworth
   DEVICE_MODEL := SK-D743S
   DEVICE_DTS := zx279128s-skyworth-sk-d743s
   DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap \
 	kmod-usb3 kmod-usb-dwc2 kmod-usb-dwc3-of-simple
-  KERNEL_SIZE := 32768k
+  KERNEL_SIZE := 16384k
   KERNEL := kernel-bin | append-dtb | uImage none | sk-slot-header | \
 	check-size $$(KERNEL_SIZE)
-  KERNEL_INITRAMFS := kernel-bin | append-dtb | uImage-ramboot | sk-slot-header
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | uImage-ramboot | \
+	sk-slot-header | check-size $$(KERNEL_SIZE)
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := append-image-stage initramfs.uImage | \
 	sysupgrade-tar kernel=$$$$@ | append-metadata

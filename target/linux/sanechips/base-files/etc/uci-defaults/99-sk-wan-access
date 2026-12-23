@@ -1,0 +1,15 @@
+#!/bin/sh
+# Allow management from the WAN side (web and SSH) as requested for SK-D743S.
+for i in 0 1 2 3; do
+	[ "$(uci -q get firewall.@zone[$i].name)" = "wan" ] && uci -q set firewall.@zone[$i].input='ACCEPT'
+done
+uci -q commit firewall
+
+# Dropbear: listen on all interfaces (not just lan) so WAN SSH is reachable.
+uci -q delete dropbear.main.Interface
+uci -q commit dropbear
+
+# uhttpd: do not reject requests from RFC1918 private client addresses.
+uci -q set uhttpd.main.rfc1918_filter='0'
+uci -q commit uhttpd
+exit 0

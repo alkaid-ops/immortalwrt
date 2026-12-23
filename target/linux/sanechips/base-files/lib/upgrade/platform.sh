@@ -226,8 +226,9 @@ h3600_do_upgrade() {
 # Skyworth SK-D743S stock U-Boot A/B kernel slots.
 #
 # Layout (verified from the backup and stock U-Boot disassembly):
-#   mtd3 kernel0 @ 0x00200000, 32 MiB  (slot 0, currently old stock V1.0.0)
-#   mtd6 kernel1 @ 0x02200000, 32 MiB  (slot 1, currently stock V1.1.0)
+#   mtd3 kernel0 @ 0x00200000, 16 MiB  (front half of old 32 MiB slot 0)
+#        kernel0_data @ 0x01200000, 16 MiB (UBI rootfs_data overlay)
+#   mtd6 kernel1 @ 0x02200000, 32 MiB  (stock slot 1 V1.1.0, recovery)
 #   mtd7 others  @ 0x04200000, 6 MiB   (first 4 KiB: BootImageNum=0x0000000X)
 #
 # Each slot has a 0x1e0 byte vendor header followed by a Legacy uImage.
@@ -240,13 +241,13 @@ h3600_do_upgrade() {
 # exists (explicit opt-in after preserving the stock backup elsewhere).
 #
 # Note: stock U-Boot boots only the raw kernel slot, not a UBI kernel volume.
-# Until a persistent rootfs/overlay partition is designed, the slot kernel
-# must therefore be self-contained (initramfs).  This updater intentionally
-# does not write any rootfs/UBI/calibration partition.
+# The slot kernel must remain self-contained (initramfs); persistent settings
+# live in the UBI rootfs_data volume inside the 16 MiB kernel0_data
+# partition after the kernel.
 # ---------------------------------------------------------------------------
 
 SKD_SLOT_HDR_SIZE=480
-SKD_SLOT_SIZE=33554432
+SKD_SLOT_SIZE=16777216
 SKD_SLOT_MAGIC="999999994444444455555555aaaaaaaa"
 SKD_UIMAGE_MAGIC="27051956"
 SKD_STOCK_HDR_PREFIX="56312e"	# "V1." in ASCII hex
@@ -261,7 +262,9 @@ skd_mtd_attr() { # <partname> <attr> -> prints integer
 
 skd_layout_check() {
 	[ "$(skd_mtd_attr kernel0 offset)" = "2097152" ] && \
-	[ "$(skd_mtd_attr kernel0 size)" = "33554432" ] && \
+	[ "$(skd_mtd_attr kernel0 size)" = "16777216" ] && \
+	[ "$(skd_mtd_attr kernel0_data offset)" = "18874368" ] && \
+	[ "$(skd_mtd_attr kernel0_data size)" = "16777216" ] && \
 	[ "$(skd_mtd_attr kernel1 offset)" = "35651584" ] && \
 	[ "$(skd_mtd_attr kernel1 size)" = "33554432" ] && \
 	[ "$(skd_mtd_attr others offset)" = "69206016" ] && \

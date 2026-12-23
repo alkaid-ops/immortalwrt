@@ -13,6 +13,13 @@ start() {
 
 	/etc/init.d/en75xx-fxs-perms start 2>/dev/null
 
+	# Asterisk runs as the asterisk user and must be able to read the
+	# device-local PBX credentials included by pjsip.conf.
+	[ -f /etc/asterisk/pjsip-credentials.conf ] && {
+		chown root:asterisk /etc/asterisk/pjsip-credentials.conf
+		chmod 640 /etc/asterisk/pjsip-credentials.conf
+	}
+
 	/etc/init.d/asterisk start
 
 	# chan_en75xx can lose the race with the device registration and

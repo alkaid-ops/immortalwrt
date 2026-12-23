@@ -8,8 +8,18 @@ uci commit asterisk
 	cp /usr/share/sk-d743s-voip/extensions.conf /etc/asterisk/extensions.conf
 [ -f /usr/share/sk-d743s-voip/pjsip.conf ] && \
 	cp /usr/share/sk-d743s-voip/pjsip.conf /etc/asterisk/pjsip.conf
+if [ -f /usr/share/sk-d743s-voip/pjsip-credentials.conf ] && \
+   [ ! -f /etc/asterisk/pjsip-credentials.conf ]; then
+	cp /usr/share/sk-d743s-voip/pjsip-credentials.conf \
+		/etc/asterisk/pjsip-credentials.conf
+	chown root:asterisk /etc/asterisk/pjsip-credentials.conf
+	chmod 640 /etc/asterisk/pjsip-credentials.conf
+fi
 [ -f /etc/asterisk/indications.conf ] && \
 	sed -i 's/^[[:space:]]*country[[:space:]]*=.*/country=cn/' /etc/asterisk/indications.conf
+# Match the PBX RTP port range (UDP 10000-10100).
+[ -f /etc/asterisk/rtp.conf ] && \
+	sed -i 's/^rtpend=.*/rtpend=10100/' /etc/asterisk/rtp.conf
 
 /etc/init.d/sk-d743s-voip enable
 /etc/init.d/asterisk disable

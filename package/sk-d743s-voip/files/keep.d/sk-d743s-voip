@@ -1,4 +1,5 @@
 /etc/asterisk/pjsip.conf
+/etc/asterisk/pjsip-credentials.conf
 /etc/asterisk/extensions.conf
 /etc/asterisk/en75xx.conf
 /etc/asterisk/rtp.conf

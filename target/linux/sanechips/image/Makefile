@@ -93,7 +93,10 @@ define Device/skyworth_sk-d743s
   DEVICE_MODEL := SK-D743S
   DEVICE_DTS := zx279128s-skyworth-sk-d743s
   DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap \
-	kmod-usb3 kmod-usb-dwc2 kmod-usb-dwc3-of-simple
+	kmod-usb3 kmod-usb-dwc2 kmod-usb-dwc3-of-simple kmod-sk-fxs \
+	asterisk asterisk-pjsip asterisk-res-rtp-asterisk \
+	asterisk-codec-ulaw asterisk-codec-alaw asterisk-bridge-simple \
+	asterisk-res-timing-timerfd asterisk-chan-en75xx sk-d743s-voip
   KERNEL_SIZE := 16384k
   KERNEL := kernel-bin | append-dtb | uImage none | sk-slot-header | \
 	check-size $$(KERNEL_SIZE)

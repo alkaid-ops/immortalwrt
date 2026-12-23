@@ -1,0 +1,16 @@
+#!/bin/sh
+# First boot: enable Asterisk, install a minimal dialplan, and let
+# sk-d743s-voip own the Asterisk start after the FXS device exists.
+uci set asterisk.general.enabled='1'
+uci commit asterisk
+
+[ -f /usr/share/sk-d743s-voip/extensions.conf ] && \
+	cp /usr/share/sk-d743s-voip/extensions.conf /etc/asterisk/extensions.conf
+[ -f /usr/share/sk-d743s-voip/pjsip.conf ] && \
+	cp /usr/share/sk-d743s-voip/pjsip.conf /etc/asterisk/pjsip.conf
+[ -f /etc/asterisk/indications.conf ] && \
+	sed -i 's/^[[:space:]]*country[[:space:]]*=.*/country=cn/' /etc/asterisk/indications.conf
+
+/etc/init.d/sk-d743s-voip enable
+/etc/init.d/asterisk disable
+exit 0

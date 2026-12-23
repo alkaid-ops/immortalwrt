@@ -24,8 +24,10 @@
  *    active-low pulse in stock wifi_pcie_reset(0), no separate enable line.
  *  - PCIe1 / MT7603EN (14c3:7603): reset via flat GPIO54 = gpio3 line 6,
  *    active-low pulse in stock wifi_pcie_reset(1), no separate enable line.
- *  - SLIC reset: flat GPIO13 = gpio0 line 13, held high by stock setup; hog it
- *    high here until a voice/SLIC driver exists so it is not left floating.
+ *  - SLIC (Si3218x): SSP at 0x9a105000, TDM at 0x9a106000 (GIC_SPI 27),
+ *    reset via flat GPIO13 = gpio0 line 13, active-low (stock first pulses it
+ *    low then drives it high). Control/data pin mux is configured mode 2 by
+ *    the sk-fxs driver; the LSP1 25/49 MHz clocks feed the PCM engine.
  *  - LED candidates (GPIO 6/40/41/53/12/61/55) and key/input candidates
  *    (GPIO 62/15/21/49) are documented in the port plan, but their roles,
  *    polarities and active levels are not confirmed; no LED/keys nodes are
@@ -157,6 +159,29 @@
 		reg = <0x9a106000 0x1000>;
 		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
 		status = "disabled";
+	};
+
+	/*
+	 * SK-D743S FXS: ZX279128S TDM/PCM transport + Si3218x ProSLIC
+	 * (SPI-style control over the LSP1 SSP controller, PCM slot 0 on
+	 * TDM).  Shared pinmux register selects SLIC mode 2; reset is
+	 * active-low on gpio0 line 13.
+	 */
+	sk_fxs: voice@9a105000 {
+		compatible = "skyworth,sk-d743s-fxs";
+		reg = <0x94200000 0x10>,
+		      <0x9a100000 0x100>,
+		      <0x9a105000 0x100>,
+		      <0x9a106000 0x100>;
+		reg-names = "pinmux", "lsp1", "ssp", "tdm";
+		clocks = <&topcrm ZX279128S_TOP_LSP1_PCLK>,
+			 <&topcrm ZX279128S_TOP_LSP1_ACLK>,
+			 <&topcrm ZX279128S_TOP_LSP1_25M>,
+			 <&topcrm ZX279128S_TOP_LSP1_49M>;
+		clock-names = "lsp1_pclk", "lsp1_aclk", "lsp1_25m", "lsp1_49m";
+		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+		status = "okay";
 	};
 
 	temp@94100034 {
@@ -311,15 +336,6 @@
 	phys = <&crm1_pcie1_phy>;
 	phy-names = "pcie";
 	status = "okay";
-};
-
-&gpio0 {
-	slic-reset-hog {
-		gpio-hog;
-		gpios = <13 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "slic-reset";
-	};
 };
 
 /*

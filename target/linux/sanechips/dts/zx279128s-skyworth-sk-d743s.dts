@@ -229,26 +229,22 @@
 			};
 
 			/*
-			 * OpenWrt-only 7-MTD layout (phase 1):
-			 *   kernel0     32 MiB slot A (stock U-Boot raw slot 0)
-			 *   kernel1     32 MiB slot B (stock V1.1.0 fallback for now)
+			 * OpenWrt-only 6-MTD layout (phase 2):
+			 *   kernel     64 MiB @ 0x00200000 (merged old kernel0+kernel1;
+			 *              BootImageNum stays 0, U-Boot reads slot0 image at
+			 *              the front of this partition)
 			 *   others       6 MiB U-Boot BootImageNum / runtime params
-			 *   parameter         4 MiB factory MAC/SN (read-only)
-			 *   wlan              4 MiB factory WiFi EEPROM/caldata (read-only)
-			 *   rootfs_data     164 MiB UBI overlay/data
+			 *   parameter_tags 4 MiB factory MAC/SN (read-only)
+			 *   wlan         4 MiB factory WiFi EEPROM/caldata (read-only)
+			 *   rootfs_data 164 MiB UBI overlay/data
 			 * The old usercfg/middleware region (0x04c00000..0x05800000,
 			 * 12 MiB) is intentionally left unpartitioned. The old stock
 			 * phoneapp/osgi/plugin_data/awifi partitions are merged into
 			 * rootfs_data; full stock backup remains in sk-d743s-backup.
 			 */
 			partition@200000 {
-				label = "kernel0";
-				reg = <0x00200000 0x02000000>;
-			};
-
-			partition@2200000 {
-				label = "kernel1";
-				reg = <0x02200000 0x02000000>;
+				label = "kernel";
+				reg = <0x00200000 0x04000000>;
 			};
 
 			partition@4200000 {

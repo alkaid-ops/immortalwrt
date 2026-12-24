@@ -225,24 +225,21 @@ h3600_do_upgrade() {
 # ---------------------------------------------------------------------------
 # Skyworth SK-D743S stock U-Boot A/B kernel slots.
 #
-# Layout (OpenWrt-only phase 1, 7 MTD partitions):
-#   kernel0      @ 0x00200000, 32 MiB  (U-Boot raw slot 0, OpenWrt)
-#   kernel1      @ 0x02200000, 32 MiB  (U-Boot raw slot 1, stock fallback)
-#   others       @ 0x04200000, 6 MiB   (first 4 KiB: BootImageNum=0x0000000X)
+# Layout (OpenWrt-only phase 2, 6 MTD partitions):
+#   kernel       @ 0x00200000, 64 MiB  (merged old kernel0+kernel1; U-Boot
+#                                        reads slot0 image at the front)
+#   others       @ 0x04200000, 6 MiB   (first 4 KiB: BootImageNum=0)
 #   parameter_tags @ 0x04800000, 4 MiB (factory MAC/SN, read-only)
 #   wlan         @ 0x05800000, 4 MiB   (factory WiFi EEPROM, read-only)
 #   rootfs_data  @ 0x05c00000, 164 MiB (UBI rootfs_data overlay/data)
 # The old usercfg+middleware region (0x04c00000..0x05800000) is an
 # unpartitioned gap.
 #
-# Each slot has a 0x1e0 byte vendor header followed by a Legacy uImage.
-# U-Boot reads the selected slot, validates the slot header CRC at 0x118 and
-# the uImage CRC at 0x60, and retries the other slot once if the image is
-# invalid.  It does NOT revert on a kernel panic/hang, so this updater only
-# ever writes the inactive slot, verifies it from NAND, and only then patches
-# BootImageNum in "others".  Original stock kernel1 (slot 1, version V1.x) is
-# protected as the recovery slot unless /etc/sk-d743s/allow-overwrite-stock
-# exists (explicit opt-in after preserving the stock backup elsewhere).
+# Each image has a 0x1e0 byte vendor header followed by a Legacy uImage.
+# U-Boot still checks the slot header CRC at 0x118 and the uImage CRC at
+# 0x60.  There is only one Linux kernel partition now; BootImageNum must stay
+# 0 and the kernel image must remain within the raw 32 MiB slot0 envelope
+# even though the Linux partition is 64 MiB.
 #
 # Note: stock U-Boot boots only the raw kernel slot, not a UBI kernel volume.
 # The slot kernel must remain self-contained (initramfs); persistent settings
@@ -264,15 +261,13 @@ skd_mtd_attr() { # <partname> <attr> -> prints integer
 }
 
 skd_layout_check() {
-	[ "$(skd_mtd_attr kernel0 offset)" = "2097152" ] && \
-	[ "$(skd_mtd_attr kernel0 size)" = "33554432" ] && \
-	[ "$(skd_mtd_attr kernel1 offset)" = "35651584" ] && \
-	[ "$(skd_mtd_attr kernel1 size)" = "33554432" ] && \
+	[ "$(skd_mtd_attr kernel offset)" = "2097152" ] && \
+	[ "$(skd_mtd_attr kernel size)" = "67108864" ] && \
 	[ "$(skd_mtd_attr others offset)" = "69206016" ] && \
 	[ "$(skd_mtd_attr others size)" = "6291456" ] && \
 	[ "$(skd_mtd_attr rootfs_data offset)" = "96468992" ] && \
 	[ "$(skd_mtd_attr rootfs_data size)" = "171966464" ] && \
-	[ "$(skd_mtd_attr kernel0 erasesize)" = "131072" ]
+	[ "$(skd_mtd_attr kernel erasesize)" = "131072" ]
 }
 
 skd_crc32_hex() {
@@ -522,7 +517,7 @@ skd_upgrade_failed() {
 }
 
 skd_do_upgrade() { # <sysupgrade tar>
-	local tar_file="$1" board_dir kernel ktmp bootnum active target target_part
+	local tar_file="$1" board_dir kernel ktmp
 
 	skd_layout_check || skd_upgrade_failed
 	ktmp="/tmp/sk-kernel.$$"
@@ -532,41 +527,20 @@ skd_do_upgrade() { # <sysupgrade tar>
 	tar xf "$tar_file" "$kernel" -O > "$ktmp" 2>/dev/null || skd_upgrade_failed
 	skd_check_slot_file "$ktmp" || skd_upgrade_failed
 
-	bootnum=$(skd_others_bootnum 2>/dev/null)
-	case "$bootnum" in 0|1) ;; *) bootnum=0 ;; esac
-	active="$bootnum"
-	# U-Boot falls back to the other slot when the selected image is invalid;
-	# mirror that fallback when choosing the really active slot.
-	if ! skd_part_valid "kernel$active"; then
-		if skd_part_valid "kernel$((1 - active))"; then
-			active=$((1 - active))
-		fi
-	fi
-	target=$((1 - active))
-	target_part="kernel$target"
-
-	if [ "$target_part" = "kernel1" ] && skd_part_is_stock kernel1 && \
-	   [ ! -e /etc/sk-d743s/allow-overwrite-stock ]; then
-		rm -f "$ktmp"
-		echo "SK-D743S: refusing to overwrite stock fallback slot kernel1" >&2
-		echo "SK-D743S: remove/disable this guard only after storing a stock backup" >&2
-		skd_upgrade_failed
-	fi
-
-	echo "SK-D743S: writing slot $target ($target_part)"
-	mtd write "$ktmp" "$target_part" || { rm -f "$ktmp"; skd_upgrade_failed; }
+	echo "SK-D743S: writing single kernel partition ($(wc -c < "$ktmp") bytes)"
+	mtd write "$ktmp" kernel || { rm -f "$ktmp"; skd_upgrade_failed; }
 	rm -f "$ktmp"
 	sync
-	if ! skd_part_valid "$target_part"; then
-		echo "SK-D743S: readback validation failed; BootImageNum left unchanged" >&2
+	if ! skd_part_valid kernel; then
+		echo "SK-D743S: readback validation failed" >&2
 		skd_upgrade_failed
 	fi
-	if ! skd_others_set_bootnum "$target"; then
-		echo "SK-D743S: failed to update BootImageNum; BootImageNum left on old slot" >&2
+	if ! skd_others_set_bootnum 0; then
+		echo "SK-D743S: failed to keep BootImageNum=0" >&2
 		skd_upgrade_failed
 	fi
 	sync
-	echo "SK-D743S: slot $target written and verified; BootImageNum=$target; rebooting"
+	echo "SK-D743S: kernel written and verified; BootImageNum=0; rebooting"
 	umount -a
 	reboot -f
 }

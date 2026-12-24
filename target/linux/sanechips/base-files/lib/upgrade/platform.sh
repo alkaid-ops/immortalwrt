@@ -225,11 +225,15 @@ h3600_do_upgrade() {
 # ---------------------------------------------------------------------------
 # Skyworth SK-D743S stock U-Boot A/B kernel slots.
 #
-# Layout (verified from the backup and stock U-Boot disassembly):
-#   mtd3 kernel0 @ 0x00200000, 16 MiB  (front half of old 32 MiB slot 0)
-#        kernel0_data @ 0x01200000, 16 MiB (UBI rootfs_data overlay)
-#   mtd6 kernel1 @ 0x02200000, 32 MiB  (stock slot 1 V1.1.0, recovery)
-#   mtd7 others  @ 0x04200000, 6 MiB   (first 4 KiB: BootImageNum=0x0000000X)
+# Layout (OpenWrt-only phase 1, 7 MTD partitions):
+#   kernel0      @ 0x00200000, 32 MiB  (U-Boot raw slot 0, OpenWrt)
+#   kernel1      @ 0x02200000, 32 MiB  (U-Boot raw slot 1, stock fallback)
+#   others       @ 0x04200000, 6 MiB   (first 4 KiB: BootImageNum=0x0000000X)
+#   parameter_tags @ 0x04800000, 4 MiB (factory MAC/SN, read-only)
+#   wlan         @ 0x05800000, 4 MiB   (factory WiFi EEPROM, read-only)
+#   rootfs_data  @ 0x05c00000, 164 MiB (UBI rootfs_data overlay/data)
+# The old usercfg+middleware region (0x04c00000..0x05800000) is an
+# unpartitioned gap.
 #
 # Each slot has a 0x1e0 byte vendor header followed by a Legacy uImage.
 # U-Boot reads the selected slot, validates the slot header CRC at 0x118 and
@@ -242,12 +246,11 @@ h3600_do_upgrade() {
 #
 # Note: stock U-Boot boots only the raw kernel slot, not a UBI kernel volume.
 # The slot kernel must remain self-contained (initramfs); persistent settings
-# live in the UBI rootfs_data volume inside the 16 MiB kernel0_data
-# partition after the kernel.
+# live in the UBI rootfs_data volume in the 164 MiB rootfs_data partition.
 # ---------------------------------------------------------------------------
 
 SKD_SLOT_HDR_SIZE=480
-SKD_SLOT_SIZE=16777216
+SKD_SLOT_SIZE=33554432
 SKD_SLOT_MAGIC="999999994444444455555555aaaaaaaa"
 SKD_UIMAGE_MAGIC="27051956"
 SKD_STOCK_HDR_PREFIX="56312e"	# "V1." in ASCII hex
@@ -262,13 +265,13 @@ skd_mtd_attr() { # <partname> <attr> -> prints integer
 
 skd_layout_check() {
 	[ "$(skd_mtd_attr kernel0 offset)" = "2097152" ] && \
-	[ "$(skd_mtd_attr kernel0 size)" = "16777216" ] && \
-	[ "$(skd_mtd_attr kernel0_data offset)" = "18874368" ] && \
-	[ "$(skd_mtd_attr kernel0_data size)" = "16777216" ] && \
+	[ "$(skd_mtd_attr kernel0 size)" = "33554432" ] && \
 	[ "$(skd_mtd_attr kernel1 offset)" = "35651584" ] && \
 	[ "$(skd_mtd_attr kernel1 size)" = "33554432" ] && \
 	[ "$(skd_mtd_attr others offset)" = "69206016" ] && \
 	[ "$(skd_mtd_attr others size)" = "6291456" ] && \
+	[ "$(skd_mtd_attr rootfs_data offset)" = "96468992" ] && \
+	[ "$(skd_mtd_attr rootfs_data size)" = "171966464" ] && \
 	[ "$(skd_mtd_attr kernel0 erasesize)" = "131072" ]
 }
 

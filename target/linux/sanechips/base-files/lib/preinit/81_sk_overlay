@@ -51,7 +51,7 @@ sk_overlay_init() {
 	idx=
 	while IFS= read -r line; do
 		case "$line" in
-		mtd*:\ *\"kernel0_data\"*)
+		mtd*:\ *\"rootfs_data\"*)
 			idx=${line%%:*}
 			idx=${idx#mtd}
 			break
@@ -60,7 +60,7 @@ sk_overlay_init() {
 	done < /proc/mtd
 
 	[ -n "$idx" ] || {
-		echo "SK-D743S: no kernel0_data partition, keeping volatile overlay" > /dev/kmsg 2>/dev/null
+		echo "SK-D743S: no rootfs_data partition, keeping volatile overlay" > /dev/kmsg 2>/dev/null
 		return 0
 	}
 
@@ -68,8 +68,8 @@ sk_overlay_init() {
 	[ -c "$dev" ] || return 0
 	off=$(cat "/sys/class/mtd/mtd$idx/offset" 2>/dev/null)
 	size=$(cat "/sys/class/mtd/mtd$idx/size" 2>/dev/null)
-	[ "$off" = "18874368" ] && [ "$size" = "16777216" ] || {
-		echo "SK-D743S: unexpected kernel0_data geometry ($off/$size), not touching it" > /dev/kmsg 2>/dev/null
+	[ "$off" = "96468992" ] && [ "$size" = "171966464" ] || {
+		echo "SK-D743S: unexpected rootfs_data geometry ($off/$size), not touching it" > /dev/kmsg 2>/dev/null
 		return 0
 	}
 
@@ -81,15 +81,15 @@ sk_overlay_init() {
 			# Erased partition: format UBI once. The empty UBIFS is
 			# created automatically by the kernel on first mount.
 			ubiformat -q -y "$dev" >/dev/null 2>&1 || {
-				echo "SK-D743S: failed to format kernel0_data with UBI" > /dev/kmsg 2>/dev/null
+				echo "SK-D743S: failed to format rootfs_data with UBI" > /dev/kmsg 2>/dev/null
 				return 0
 			}
 			;;
 		55424923)
 			;;
 		*)
-			# Protect the stale stock kernel0 tail during pre-flash RAM tests.
-			echo "SK-D743S: kernel0_data is neither blank nor UBI ($magic), staying RAM-only" > /dev/kmsg 2>/dev/null
+			# Protect stale stock data during pre-flash RAM tests.
+			echo "SK-D743S: rootfs_data is neither blank nor UBI ($magic), staying RAM-only" > /dev/kmsg 2>/dev/null
 			return 0
 			;;
 		esac

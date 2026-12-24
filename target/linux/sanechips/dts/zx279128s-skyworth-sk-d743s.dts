@@ -229,21 +229,21 @@
 			};
 
 			/*
-			 * The former 32 MiB kernel0 slot is split in half: the
-			 * front 16 MiB holds the slot header + initramfs uImage
-			 * (currently ~9.7 MiB), while the tail 16 MiB is a UBI
-			 * partition whose rootfs_data volume holds the UBIFS
-			 * persistent overlay. Stock U-Boot still scans the raw
-			 * 0x200000 slot area and ignores the Linux-side split.
+			 * OpenWrt-only 7-MTD layout (phase 1):
+			 *   kernel0     32 MiB slot A (stock U-Boot raw slot 0)
+			 *   kernel1     32 MiB slot B (stock V1.1.0 fallback for now)
+			 *   others       6 MiB U-Boot BootImageNum / runtime params
+			 *   parameter         4 MiB factory MAC/SN (read-only)
+			 *   wlan              4 MiB factory WiFi EEPROM/caldata (read-only)
+			 *   rootfs_data     164 MiB UBI overlay/data
+			 * The old usercfg/middleware region (0x04c00000..0x05800000,
+			 * 12 MiB) is intentionally left unpartitioned. The old stock
+			 * phoneapp/osgi/plugin_data/awifi partitions are merged into
+			 * rootfs_data; full stock backup remains in sk-d743s-backup.
 			 */
 			partition@200000 {
 				label = "kernel0";
-				reg = <0x00200000 0x01000000>;
-			};
-
-			partition@1200000 {
-				label = "kernel0_data";
-				reg = <0x01200000 0x01000000>;
+				reg = <0x00200000 0x02000000>;
 			};
 
 			partition@2200000 {
@@ -275,49 +275,15 @@
 				};
 			};
 
-			partition@4c00000 {
-				label = "usercfg";
-				reg = <0x04c00000 0x00800000>;
-			};
-
-			partition@5400000 {
-				label = "middleware";
-				reg = <0x05400000 0x00400000>;
-			};
-
 			partition@5800000 {
 				label = "wlan";
 				reg = <0x05800000 0x00400000>;
+				read-only;
 			};
 
 			partition@5c00000 {
-				label = "phoneapp";
-				reg = <0x05c00000 0x00200000>;
-			};
-
-			partition@5e00000 {
-				label = "phoneapp1";
-				reg = <0x05e00000 0x00200000>;
-			};
-
-			partition@6000000 {
-				label = "osgi";
-				reg = <0x06000000 0x01e00000>;
-			};
-
-			partition@7e00000 {
-				label = "osgi1";
-				reg = <0x07e00000 0x01e00000>;
-			};
-
-			partition@9c00000 {
-				label = "plugin_data";
-				reg = <0x09c00000 0x06000000>;
-			};
-
-			partition@fc00000 {
-				label = "awifi";
-				reg = <0x0fc00000 0x00400000>;
+				label = "rootfs_data";
+				reg = <0x05c00000 0x0a400000>;
 			};
 		};
 	};

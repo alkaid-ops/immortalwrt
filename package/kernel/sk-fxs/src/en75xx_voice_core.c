@@ -183,6 +183,7 @@ static long en75xx_voice_ioctl(struct file *file, unsigned int cmd,
 	struct en75xx_voice_info info = {};
 	struct en75xx_voice_ring ring;
 	struct en75xx_voice_tone tone;
+	struct en75xx_voice_cid cid;
 	struct en75xx_voice_stats stats = {};
 	u32 linefeed, alc, faults = 0;
 	int ret, event_seq;
@@ -200,6 +201,8 @@ static long en75xx_voice_ioctl(struct file *file, unsigned int cmd,
 			EN75XX_VOICE_CAP_LINEFEED;
 		if (line->slic_ops->set_tone)
 			info.capabilities |= EN75XX_VOICE_CAP_TONE;
+		if (line->slic_ops->send_cid)
+			info.capabilities |= EN75XX_VOICE_CAP_CID;
 		strscpy(info.slic, line->slic_name, sizeof(info.slic));
 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ?
 			-EFAULT : 0;
@@ -262,6 +265,45 @@ static long en75xx_voice_ioctl(struct file *file, unsigned int cmd,
 			return -EOPNOTSUPP;
 		line->pcm->line_ops->set_alc(line->pcm, line->pcm_channel, !!alc);
 		return 0;
+	case EN75XX_VOICE_SEND_CID: {
+		const char *s;
+		bool bad = false;
+
+		if (copy_from_user(&cid, (void __user *)arg, sizeof(cid)))
+			return -EFAULT;
+		if (!line->slic_ops->send_cid)
+			return -EOPNOTSUPP;
+		if (cid.month < 1 || cid.month > 12 ||
+		    cid.day < 1 || cid.day > 31 ||
+		    cid.hour > 23 || cid.minute > 59 || cid.reserved)
+			return -EINVAL;
+		if (!memchr(cid.number, '\0', sizeof(cid.number)) ||
+		    !memchr(cid.name, '\0', sizeof(cid.name)))
+			return -EINVAL;
+		for (s = cid.number; *s; s++) {
+			if (!((*s >= '0' && *s <= '9') || *s == '+' ||
+			      *s == '*' || *s == '#')) {
+				bad = true;
+				break;
+			}
+		}
+		if (bad)
+			return -EINVAL;
+		for (s = cid.name; *s; s++) {
+			if (*s < 0x20 || *s > 0x7e) {
+				bad = true;
+				break;
+			}
+		}
+		if (bad)
+			return -EINVAL;
+		if (line->tone_on)
+			return -EBUSY;
+		mutex_lock(&line->lock);
+		ret = line->slic_ops->send_cid(line->slic_priv, &cid);
+		mutex_unlock(&line->lock);
+		return ret;
+	}
 	case EN75XX_VOICE_FLUSH:
 		line->pcm->line_ops->flush(line->pcm, line->pcm_channel);
 		return 0;

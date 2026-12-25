@@ -21,6 +21,7 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kfifo.h>
 #include <linux/module.h>
@@ -140,6 +141,7 @@ struct sk_fxs {
 	unsigned int ring_off_ms;
 	bool ring_enabled;
 	bool ring_phase;
+	bool cid_busy;		/* FSK CID in progress; defer ring transitions */
 	bool last_hook;
 	bool hook_candidate;
 	u8 hook_stable_count;
@@ -155,6 +157,12 @@ MODULE_PARM_DESC(legacy, "bind to hard-coded SK-D743S resources (no DTS node)");
 static bool digital_loopback;
 module_param(digital_loopback, bool, 0444);
 MODULE_PARM_DESC(digital_loopback, "enable ProSLIC digital PCM loopback for bring-up tests");
+
+/* 1: pack the whole Bell-202 bit stream (exact seizure/mark framing) and use
+ * the FSK block's raw 8-bit mode; 0: send async 8N1 bytes and 0xff overhead. */
+static int cid_raw = 1;
+module_param(cid_raw, int, 0644);
+MODULE_PARM_DESC(cid_raw, "use raw 8-bit FSK bit stream for Caller ID (default 1)");
 
 /* The ProSLIC counts its PCM start bit one PCLK after the TDM frame start. */
 static int slot_adj;
@@ -813,6 +821,12 @@ static void sk_ring_work(struct work_struct *work)
 	if (!READ_ONCE(s->ring_enabled))
 		return;
 
+	if (READ_ONCE(s->cid_busy)) {
+		mod_delayed_work(system_wq, &s->ring_work,
+				 msecs_to_jiffies(10));
+		return;
+	}
+
 	next_phase = !s->ring_phase;
 	if (next_phase) {
 		ret = sk_linefeed_raw(s, LF_RINGING);
@@ -963,12 +977,282 @@ static int sk_get_faults(void *priv, u32 *faults)
 	return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* FSK Caller ID (Type 1, on-hook)                                     */
+/* ------------------------------------------------------------------ */
+
+static size_t sk_cid_build_mdmf(const struct en75xx_voice_cid *cid,
+				u8 *msg, size_t max)
+{
+	u8 params[64];
+	size_t plen = 0, nlen, namelen;
+	char dt[9];
+	unsigned int i;
+	int sum;
+
+	nlen = strnlen(cid->number, sizeof(cid->number));
+	namelen = strnlen(cid->name, sizeof(cid->name));
+	if (nlen > 16)
+		nlen = 16;
+	if (namelen > 16)
+		namelen = 16;
+
+	scnprintf(dt, sizeof(dt), "%02u%02u%02u%02u",
+		  cid->month, cid->day, cid->hour, cid->minute);
+	params[plen++] = 0x01;
+	params[plen++] = 0x08;
+	for (i = 0; i < 8; i++)
+		params[plen++] = dt[i];
+
+	if (!nlen) {
+		params[plen++] = 0x04;
+		params[plen++] = 0x01;
+		params[plen++] = 'O';
+	} else {
+		params[plen++] = 0x02;
+		params[plen++] = nlen;
+		memcpy(params + plen, cid->number, nlen);
+		plen += nlen;
+	}
+
+	if (!namelen) {
+		params[plen++] = 0x08;
+		params[plen++] = 0x01;
+		params[plen++] = 'O';
+	} else {
+		params[plen++] = 0x07;
+		params[plen++] = namelen;
+		memcpy(params + plen, cid->name, namelen);
+		plen += namelen;
+	}
+
+	if (plen > 255 || 3 + plen > max)
+		return 0;
+
+	msg[0] = 0x80;
+	msg[1] = (u8)plen;
+	memcpy(msg + 2, params, plen);
+	sum = 0x80 + plen;
+	for (i = 0; i < plen; i++)
+		sum += params[i];
+	msg[2 + plen] = (u8)(256 - (sum & 0xff));
+	return 3 + plen;
+}
+
+static void sk_cid_push_bit(u8 *out, size_t *bitpos, unsigned int bit)
+{
+	size_t byte = *bitpos >> 3;
+	u8 mask = 1u << (*bitpos & 7);
+
+	if (bit)
+		out[byte] |= mask;
+	else
+		out[byte] &= ~mask;
+	(*bitpos)++;
+}
+
+static void sk_cid_push_async(u8 *out, size_t *bitpos, u8 byte)
+{
+	int i;
+
+	sk_cid_push_bit(out, bitpos, 0);	/* start */
+	for (i = 0; i < 8; i++)
+		sk_cid_push_bit(out, bitpos, (byte >> i) & 1);
+	sk_cid_push_bit(out, bitpos, 1);	/* stop */
+}
+
+static size_t sk_cid_build_raw(const u8 *msg, size_t mlen,
+			       u8 *out, size_t outsz)
+{
+	size_t bits = 0, nbits = 300 + 180 + mlen * 10 + 60;
+	unsigned int i;
+
+	if ((nbits + 7) / 8 > outsz)
+		return 0;
+	memset(out, 0, outsz);
+
+	for (i = 0; i < 300; i++)		/* channel seizure */
+		sk_cid_push_bit(out, &bits, i & 1);
+	for (i = 0; i < 180; i++)		/* mark preamble */
+		sk_cid_push_bit(out, &bits, 1);
+	for (i = 0; i < mlen; i++)
+		sk_cid_push_async(out, &bits, msg[i]);
+	for (i = 0; i < 60; i++)		/* trailing mark */
+		sk_cid_push_bit(out, &bits, 1);
+	while (bits & 7)
+		sk_cid_push_bit(out, &bits, 1);
+	return bits >> 3;
+}
+
+static size_t sk_cid_build_async(const u8 *msg, size_t mlen,
+				 u8 *out, size_t outsz)
+{
+	size_t p = 0;
+	unsigned int i;
+
+	if (30 + 18 + mlen + 6 > outsz)
+		return 0;
+	for (i = 0; i < 30; i++)
+		out[p++] = 0x55;
+	for (i = 0; i < 18; i++)
+		out[p++] = 0xff;		/* ~150 ms mark */
+	memcpy(out + p, msg, mlen);
+	p += mlen;
+	for (i = 0; i < 6; i++)
+		out[p++] = 0xff;		/* ~50 ms mark */
+	return p;
+}
+
+static int sk_fsk_wait_buffer(struct sk_fxs *s)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(1500);
+
+	for (;;) {
+		u8 avail = 0;
+		int ret;
+
+		ret = ProSLIC_CheckCIDBuffer(s->channel, &avail);
+		if (ret != RC_NONE)
+			return -EIO;
+		if (avail)
+			return 0;
+		if (time_after(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(500, 1000);
+	}
+}
+
+static int sk_fsk_send_stream(struct sk_fxs *s, const u8 *data, size_t len)
+{
+	size_t sent, chunk;
+	u8 avail;
+	int ret;
+
+	if (!len)
+		return -EINVAL;
+
+	/* Clear any stale FSK-buffer status before loading the FIFO. */
+	ProSLIC_CheckCIDBuffer(s->channel, &avail);
+
+	chunk = min_t(size_t, len, 8);
+	if (ProSLIC_SendCID(s->channel, (uInt8 *)data, chunk) != RC_NONE)
+		return -EIO;
+	sent = chunk;
+
+	while (sent < len) {
+		ret = sk_fsk_wait_buffer(s);
+		if (ret)
+			return ret;
+		ret = sk_get_hook(s);
+		if (ret)
+			return ret < 0 ? ret : -EBUSY;
+		chunk = min_t(size_t, len - sent, 7);
+		if (ProSLIC_SendCID(s->channel, (uInt8 *)(data + sent),
+				    chunk) != RC_NONE)
+			return -EIO;
+		sent += chunk;
+	}
+
+	/* Wait for the FIFO to hand the last byte to the modulator, then
+	 * leave one character time of mark before shutting FSK off. */
+	ret = sk_fsk_wait_buffer(s);
+	if (ret)
+		return ret;
+	usleep_range(10000, 12000);
+	return 0;
+}
+
+static int sk_send_cid(void *priv, const struct en75xx_voice_cid *cid)
+{
+	struct sk_fxs *s = priv;
+	u8 msg[64], stream[160];
+	size_t mlen, slen;
+	u8 omode, irqen1, avail, lfstate;
+	int hook, ret;
+
+	if (sk_reg_read(s, 0, PROSLIC_REG_LINEFEED, &lfstate))
+		return -EIO;
+	if ((lfstate & 0xf) == LF_RINGING)
+		return -EBUSY;
+	hook = sk_get_hook(s);
+	if (hook < 0)
+		return hook;
+	if (hook)
+		return -EBUSY;
+
+	mlen = sk_cid_build_mdmf(cid, msg, sizeof(msg));
+	if (!mlen)
+		return -EINVAL;
+	if (cid_raw)
+		slen = sk_cid_build_raw(msg, mlen, stream, sizeof(stream));
+	else
+		slen = sk_cid_build_async(msg, mlen, stream, sizeof(stream));
+	if (!slen)
+		return -EINVAL;
+
+	mutex_lock(&s->tone_lock);
+	WRITE_ONCE(s->cid_busy, true);
+	ret = sk_linefeed_raw(s, LF_FWD_OHT);
+	if (ret)
+		goto out;
+	hook = sk_get_hook(s);
+	if (hook) {
+		ret = hook < 0 ? hook : -EBUSY;
+		goto out;
+	}
+
+	if (ProSLIC_FSKSetup(s->channel, 0) != RC_NONE) {
+		ret = -EIO;
+		goto out;
+	}
+	if (sk_reg_read(s, 0, PROSLIC_REG_OMODE, &omode)) {
+		ret = -EIO;
+		goto out;
+	}
+	if (cid_raw)
+		omode |= 0x80;
+	else
+		omode &= ~0x80;
+	if (sk_reg_write(s, 0, PROSLIC_REG_OMODE, omode)) {
+		ret = -EIO;
+		goto out;
+	}
+	/* The FSK-buffer status bit is only latched while its IRQEN1 mask is
+	 * set on this part; enable it for the duration of the transfer. */
+	if (sk_reg_read(s, 0, PROSLIC_REG_IRQEN1, &irqen1)) {
+		ret = -EIO;
+		goto out_restore;
+	}
+	if (sk_reg_write(s, 0, PROSLIC_REG_IRQEN1, irqen1 | 0x40)) {
+		ret = -EIO;
+		goto out_restore;
+	}
+
+	if (ProSLIC_EnableCID(s->channel) != RC_NONE) {
+		ret = -EIO;
+		goto out_restore;
+	}
+	ret = sk_fsk_send_stream(s, stream, slen);
+	if (ProSLIC_DisableCID(s->channel) != RC_NONE && !ret)
+		ret = -EIO;
+
+out_restore:
+	ProSLIC_CheckCIDBuffer(s->channel, &avail);
+	if (sk_reg_write(s, 0, PROSLIC_REG_IRQEN1, irqen1) && !ret)
+		ret = -EIO;
+out:
+	WRITE_ONCE(s->cid_busy, false);
+	mutex_unlock(&s->tone_lock);
+	return ret;
+}
+
 static const struct en75xx_voice_slic_ops sk_slic_ops = {
 	.get_hook = sk_get_hook,
 	.ring = sk_ring,
 	.set_linefeed = sk_set_linefeed,
 	.get_faults = sk_get_faults,
 	.set_tone = sk_set_tone,
+	.send_cid = sk_send_cid,
 };
 
 static void sk_hook_work(struct work_struct *work)

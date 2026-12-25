@@ -42,6 +42,7 @@ struct en75xx_voice_info {
 #define EN75XX_VOICE_CAP_LINEFEED (1U << 2)
 #define EN75XX_VOICE_CAP_PCM (1U << 3)
 #define EN75XX_VOICE_CAP_TONE (1U << 4)
+#define EN75XX_VOICE_CAP_CID (1U << 5)
 
 struct en75xx_voice_line_state {
 	__u32 hook;
@@ -84,6 +85,22 @@ struct en75xx_voice_stats {
 	__u64 dma_errors;
 };
 
+/*
+ * A Type-1 (on-hook) FSK Caller ID message. The line must be on-hook:
+ * either idle or in a ring cadence's silent interval. date/time is sent
+ * as the MDMF MMDDHHMM parameter; an empty number or name is sent as the
+ * corresponding "absent" parameter.
+ */
+struct en75xx_voice_cid {
+	__u32 month;		/* 1..12 */
+	__u32 day;		/* 1..31 */
+	__u32 hour;		/* 0..23 */
+	__u32 minute;		/* 0..59 */
+	__u32 reserved;		/* must be zero */
+	char number[32];	/* NUL-terminated, digits and +*# */
+	char name[32];		/* NUL-terminated printable ASCII */
+};
+
 #define EN75XX_VOICE_GET_INFO       _IOR(EN75XX_VOICE_IOC_MAGIC, 0x00, struct en75xx_voice_info)
 #define EN75XX_VOICE_GET_STATE      _IOR(EN75XX_VOICE_IOC_MAGIC, 0x01, struct en75xx_voice_line_state)
 #define EN75XX_VOICE_SET_RING       _IOW(EN75XX_VOICE_IOC_MAGIC, 0x02, struct en75xx_voice_ring)
@@ -93,5 +110,6 @@ struct en75xx_voice_stats {
 #define EN75XX_VOICE_SET_TONE       _IOW(EN75XX_VOICE_IOC_MAGIC, 0x06, struct en75xx_voice_tone)
 /* 0 suspends automatic level control on this line, 1 resumes it. */
 #define EN75XX_VOICE_SET_ALC        _IOW(EN75XX_VOICE_IOC_MAGIC, 0x07, __u32)
+#define EN75XX_VOICE_SEND_CID       _IOW(EN75XX_VOICE_IOC_MAGIC, 0x08, struct en75xx_voice_cid)
 
 #endif /* _UAPI_LINUX_EN75XX_VOICE_H */

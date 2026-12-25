@@ -49,6 +49,7 @@
 #include "asterisk/dsp.h"
 #include "asterisk/format_cache.h"
 #include "asterisk/indications.h"
+#include "asterisk/localtime.h"
 #include "asterisk/musiconhold.h"
 #include "asterisk/say.h"
 #include "asterisk/stringfields.h"
@@ -64,6 +65,12 @@
 #define FIRST_DIGIT_TIMEOUT	16000
 #define INTER_DIGIT_TIMEOUT	8000
 #define MATCH_DIGIT_TIMEOUT	3000
+
+/* China FSK Type-1 CID is sent in the first silent interval between the
+ * first 1 s ring burst and the second ring. The driver's default cadence
+ * is 1 s on / 4 s off, so 1.6 s after ringing starts leaves ~0.6 s after
+ * the first burst ends before the FSK preamble begins. */
+#define CID_AFTER_RING_DELAY_US	1600000
 
 enum en75xx_state {
 	EN75XX_IDLE = 0,
@@ -104,6 +111,10 @@ struct en75xx_pvt {
 	char exten[AST_MAX_EXTENSION];
 	char cid_num[AST_MAX_EXTENSION];
 	char cid_name[AST_MAX_EXTENSION];
+	/* per-call CID sent after the first ring burst */
+	unsigned int ring_gen;
+	char gap_cid_number[32];
+	char gap_cid_name[32];
 	char language[MAX_LANGUAGE];
 	char mohinterpret[MAX_MUSICCLASS];
 	unsigned int immediate:1;
@@ -374,6 +385,104 @@ static void line_flush(struct en75xx_pvt *p)
 {
 	ioctl(p->fd, EN75XX_VOICE_FLUSH);
 	p->partial_len = 0;
+}
+
+struct en75xx_cid_job {
+	struct en75xx_pvt *p;
+	unsigned int gen;
+};
+
+static void cid_copy_number(char *dst, size_t dstsz, const char *src)
+{
+	size_t n = 0;
+
+	if (!src)
+		src = "";
+	for (; *src && n + 1 < dstsz; src++) {
+		if ((*src >= '0' && *src <= '9') || *src == '+' ||
+		    *src == '*' || *src == '#')
+			dst[n++] = *src;
+	}
+	dst[n] = '\0';
+}
+
+static void cid_copy_name(char *dst, size_t dstsz, const char *src)
+{
+	size_t n = 0;
+
+	if (!src)
+		src = "";
+	for (; *src && n + 1 < dstsz; src++) {
+		unsigned char c = (unsigned char)*src;
+
+		if (c >= 0x20 && c <= 0x7e)
+			dst[n++] = c;
+	}
+	dst[n] = '\0';
+}
+
+static int line_send_cid(struct en75xx_pvt *p, const char *number,
+			 const char *name)
+{
+	struct en75xx_voice_cid cid = {};
+	struct timeval now;
+	struct ast_tm tm;
+
+	if (!(p->caps & EN75XX_VOICE_CAP_CID))
+		return -1;
+
+	now = ast_tvnow();
+	if (!ast_localtime(&now, &tm, NULL)) {
+		ast_log(LOG_WARNING, "%s: CID localtime failed\n", p->device);
+		return -1;
+	}
+	cid.month = tm.tm_mon + 1;
+	cid.day = tm.tm_mday;
+	cid.hour = tm.tm_hour;
+	cid.minute = tm.tm_min;
+	cid_copy_number(cid.number, sizeof(cid.number), number);
+	cid_copy_name(cid.name, sizeof(cid.name), name);
+
+	if (ioctl(p->fd, EN75XX_VOICE_SEND_CID, &cid)) {
+		ast_log(LOG_WARNING, "%s: send CID failed: %s\n",
+			p->device, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static void *cid_after_ring_thread(void *data)
+{
+	struct en75xx_cid_job *job = data;
+	struct en75xx_pvt *p = job->p;
+	unsigned int gen = job->gen;
+	char number[32], name[32];
+	int send = 0;
+
+	ast_free(job);
+	usleep(1000000);
+	usleep(CID_AFTER_RING_DELAY_US - 1000000);
+
+	ast_mutex_lock(&p->lock);
+	if (p->ring_gen == gen && p->state == EN75XX_RINGING &&
+	    p->ringing && !p->offhook && p->owner &&
+	    (p->caps & EN75XX_VOICE_CAP_CID)) {
+		ast_copy_string(number, p->gap_cid_number, sizeof(number));
+		ast_copy_string(name, p->gap_cid_name, sizeof(name));
+		send = 1;
+	}
+	if (send) {
+		if (!line_send_cid(p, number, name)) {
+			ast_verb(3,
+				 "%s: sent Caller ID '%s' <%s> after first ring\n",
+				 p->device,
+				 ast_strlen_zero(name) ? "" : name,
+				 ast_strlen_zero(number) ? "" : number);
+		}
+	}
+	ast_mutex_unlock(&p->lock);
+	ast_module_unref(ast_module_info->self);
+	return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -749,6 +858,23 @@ static struct ast_channel *en75xx_request(const char *type,
 static int en75xx_call(struct ast_channel *ast, const char *dest, int timeout)
 {
 	struct en75xx_pvt *p = ast_channel_tech_pvt(ast);
+	const struct ast_party_caller *caller = ast_channel_caller(ast);
+	const char *src_number = NULL, *src_name = NULL;
+	struct en75xx_cid_job *job;
+	char number[32], name[32];
+	pthread_t tid;
+	unsigned int gen;
+
+	if (caller->id.number.valid && !ast_strlen_zero(caller->id.number.str))
+		src_number = caller->id.number.str;
+	if (caller->id.name.valid && !ast_strlen_zero(caller->id.name.str))
+		src_name = caller->id.name.str;
+	if (ast_strlen_zero(src_number))
+		src_number = p->cid_num;
+	if (ast_strlen_zero(src_name))
+		src_name = p->cid_name;
+	cid_copy_number(number, sizeof(number), src_number);
+	cid_copy_name(name, sizeof(name), src_name);
 
 	ast_mutex_lock(&p->lock);
 
@@ -763,8 +889,32 @@ static int en75xx_call(struct ast_channel *ast, const char *dest, int timeout)
 		return -1;
 	}
 	p->state = EN75XX_RINGING;
+	gen = ++p->ring_gen;
+	ast_copy_string(p->gap_cid_number, number, sizeof(p->gap_cid_number));
+	ast_copy_string(p->gap_cid_name, name, sizeof(p->gap_cid_name));
 
 	ast_mutex_unlock(&p->lock);
+
+	if (p->caps & EN75XX_VOICE_CAP_CID) {
+		job = ast_calloc(1, sizeof(*job));
+		if (!job) {
+			ast_log(LOG_WARNING, "%s: cannot allocate CID job\n",
+				p->device);
+		} else {
+			job->p = p;
+			job->gen = gen;
+			ast_module_ref(ast_module_info->self);
+			if (ast_pthread_create_detached(&tid, NULL,
+							cid_after_ring_thread,
+							job)) {
+				ast_log(LOG_WARNING,
+					"%s: cannot start CID thread\n",
+					p->device);
+				ast_free(job);
+				ast_module_unref(ast_module_info->self);
+			}
+		}
+	}
 
 	ast_setstate(ast, AST_STATE_RINGING);
 	ast_queue_control(ast, AST_CONTROL_RINGING);
@@ -1326,9 +1476,76 @@ static char *cli_ring(struct ast_cli_entry *e, int cmd,
 	return CLI_FAILURE;
 }
 
+static char *cli_cid(struct ast_cli_entry *e, int cmd,
+		     struct ast_cli_args *a)
+{
+	const char *number, *name;
+	struct en75xx_pvt *p = NULL;
+	int i, want;
+
+	switch (cmd) {
+	case CLI_INIT:
+		e->command = "en75xx cid";
+		e->usage = "Usage: en75xx cid <line> [number [name]]\n"
+			   "       Send an on-hook FSK Caller ID with the current\n"
+			   "       date/time. Bench use only: phones normally accept\n"
+			   "       FSK CID in the silent interval after the first ring.\n";
+		return NULL;
+	case CLI_GENERATE:
+		return NULL;
+	}
+
+	if (a->argc < 3 || a->argc > 5)
+		return CLI_SHOWUSAGE;
+
+	want = atoi(a->argv[2]);
+	for (i = 0; i < num_lines; i++) {
+		if (lines[i].index == want) {
+			p = &lines[i];
+			break;
+		}
+	}
+	if (!p) {
+		ast_cli(a->fd, "no such line: %d\n", want);
+		return CLI_FAILURE;
+	}
+	if (!(p->caps & EN75XX_VOICE_CAP_CID)) {
+		ast_cli(a->fd, "line %d: driver has no FSK Caller ID support\n",
+			want);
+		return CLI_FAILURE;
+	}
+
+	number = a->argc >= 4 ? a->argv[3] : p->cid_num;
+	if (ast_strlen_zero(number))
+		number = "2001";
+	name = a->argc >= 5 ? a->argv[4] : p->cid_name;
+
+	ast_mutex_lock(&p->lock);
+	if (p->ringing) {
+		ast_cli(a->fd, "line %d is ringing\n", want);
+		ast_mutex_unlock(&p->lock);
+		return CLI_FAILURE;
+	}
+	if (p->offhook) {
+		ast_cli(a->fd, "line %d is off-hook\n", want);
+		ast_mutex_unlock(&p->lock);
+		return CLI_FAILURE;
+	}
+	if (line_set_linefeed(p, EN75XX_VOICE_LINEFEED_STANDBY) ||
+	    line_send_cid(p, number, name)) {
+		ast_mutex_unlock(&p->lock);
+		return CLI_FAILURE;
+	}
+	ast_mutex_unlock(&p->lock);
+
+	ast_cli(a->fd, "line %d CID sent\n", want);
+	return CLI_SUCCESS;
+}
+
 static struct ast_cli_entry cli_en75xx[] = {
 	AST_CLI_DEFINE(cli_show_lines, "List EN75XX FXS lines"),
 	AST_CLI_DEFINE(cli_ring, "Ring an EN75XX FXS line"),
+	AST_CLI_DEFINE(cli_cid, "Send FSK Caller ID on an EN75XX FXS line"),
 };
 
 /* ------------------------------------------------------------------ */

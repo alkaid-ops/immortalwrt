@@ -68,6 +68,8 @@ struct en75xx_voice_slic_ops {
 	int (*get_faults)(void *priv, u32 *faults);
 	/* Optional: play a tone from the SLIC's own oscillators. */
 	int (*set_tone)(void *priv, const struct en75xx_voice_tone *tone);
+	/* Optional: send a Type-1 (on-hook) FSK Caller ID message. */
+	int (*send_cid)(void *priv, const struct en75xx_voice_cid *cid);
 };
 
 struct en75xx_pcm {

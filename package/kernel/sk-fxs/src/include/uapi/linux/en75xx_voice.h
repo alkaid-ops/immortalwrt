@@ -20,9 +20,10 @@ enum en75xx_voice_hook_state {
 
 enum en75xx_voice_linefeed {
 	EN75XX_VOICE_LINEFEED_OPEN = 0,
-	EN75XX_VOICE_LINEFEED_STANDBY = 1,
+	EN75XX_VOICE_LINEFEED_STANDBY = 1,	/* forward, on-hook transmission */
 	EN75XX_VOICE_LINEFEED_ACTIVE = 2,
-	EN75XX_VOICE_LINEFEED_REVERSE = 3,
+	EN75XX_VOICE_LINEFEED_REVERSE = 3,	/* reverse active */
+	EN75XX_VOICE_LINEFEED_REVERSE_STANDBY = 4, /* reverse, on-hook tx */
 };
 
 struct en75xx_voice_info {
@@ -85,11 +86,33 @@ struct en75xx_voice_stats {
 	__u64 dma_errors;
 };
 
+enum en75xx_voice_cid_modulation {
+	EN75XX_VOICE_CID_MOD_BELL202 = 0,	/* 1200/2200 Hz, 1200 baud */
+	EN75XX_VOICE_CID_MOD_V23 = 1,		/* 1300/2100 Hz, 1200 baud */
+};
+
+enum en75xx_voice_cid_format {
+	EN75XX_VOICE_CID_FMT_MDMF = 0,		/* multiple data message format */
+	EN75XX_VOICE_CID_FMT_SDMF = 1,		/* single data message format */
+};
+
+/* Do not abort the transfer if the loop looks off-hook. Used for
+ * pre-ring alerting schemes where the TE may apply a DC load during
+ * the alert/V.23 phase (e.g. BT SIN 227 wetting pulse). */
+#define EN75XX_VOICE_CID_F_IGNORE_HOOK (1U << 0)
+
 /*
  * A Type-1 (on-hook) FSK Caller ID message. The line must be on-hook:
- * either idle or in a ring cadence's silent interval. date/time is sent
- * as the MDMF MMDDHHMM parameter; an empty number or name is sent as the
- * corresponding "absent" parameter.
+ * either idle, before the first ring (after any alerting signal), or in
+ * a ring cadence's silent interval. date/time is sent as MMDDHHMM; an
+ * empty number or name is sent as the corresponding "absent" parameter.
+ *
+ * modulation selects Bell 202 (Telcordia/Bellcore) or V.23 (ETSI/BT).
+ * seizure_bits is the number of alternating 0/1 channel-seizure bits
+ * (even, starts with 0), mark_bits the mark signal before the message
+ * and tail_mark_bits the mark after the checksum. linefeed is either
+ * STANDBY (forward OHT) or REVERSE_STANDBY (reverse OHT, used with the
+ * ETSI/BT line-reversal alerting schemes).
  */
 struct en75xx_voice_cid {
 	__u32 month;		/* 1..12 */
@@ -99,6 +122,13 @@ struct en75xx_voice_cid {
 	__u32 reserved;		/* must be zero */
 	char number[32];	/* NUL-terminated, digits and +*# */
 	char name[32];		/* NUL-terminated printable ASCII */
+	__u32 modulation;	/* enum en75xx_voice_cid_modulation */
+	__u32 format;		/* enum en75xx_voice_cid_format */
+	__u32 seizure_bits;	/* 0..512, even */
+	__u32 mark_bits;	/* 0..512 */
+	__u32 tail_mark_bits;	/* 0..256 */
+	__u32 linefeed;		/* STANDBY or REVERSE_STANDBY */
+	__u32 flags;		/* reserved, must be zero */
 };
 
 #define EN75XX_VOICE_GET_INFO       _IOR(EN75XX_VOICE_IOC_MAGIC, 0x00, struct en75xx_voice_info)

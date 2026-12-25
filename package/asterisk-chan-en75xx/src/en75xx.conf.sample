@@ -36,6 +36,44 @@ hardware_dtmf = no
 ; dialtone_volume  = 0             ; 0 uses Asterisk's default volume
 ; callprogress_volume = 0          ; 0 uses Asterisk's default volume
 
+; FSK Type-1 Caller ID (also carries date/time for phone auto time sync).
+; The phone must be on-hook and the SLIC must advertise CAP_TONE for
+; alerting tones and CAP_CID for FSK.
+;
+; cid_standard presets:
+;   bellcore [default]  Bell 202, 300 seizure, 180 mark, 60 tail mark,
+;                       MDMF, during ringing (after the first 1 s burst,
+;                       +0.6 s gap). Used in North America, China, Australia.
+;   etsi                V.23, 300 seizure, 80 mark, 10 tail mark, MDMF,
+;                       during ringing (after first ring, +0.6 s gap).
+;   etsi_dtas           V.23, before first ring, DT-AS 2130+2750 Hz 100 ms,
+;                       100 ms gap, then FSK, 300 ms before ring.
+;   etsi_lrdtas         V.23, line reversal, 120 ms, DT-AS 100 ms, 80 ms
+;                       gap, FSK in reverse OHT, 300 ms then restore polarity
+;                       and ring.
+;   etsi_rpas           V.23, 250 ms ring pulse alert, 600 ms wait, FSK,
+;                       300 ms then normal ring.
+;   bt                  V.23, BT SIN 227: line reversal, 120 ms, DT-AS
+;                       100 ms, 60 ms gap, seizure/mark/FSK, 300 ms, ring.
+;   custom              start from Bellcore values and apply cid_* below.
+;
+; cid_standard      = bellcore
+; cid_enabled       = yes
+; cid_format        = mdmf          ; mdmf (time+number+name) or sdmf
+; cid_modulation    = bell202       ; bell202 (1200/2200 Hz) or v23 (1300/2100)
+; cid_seizure_bits  = 300           ; even, 0..512 (alternating 0/1)
+; cid_mark_bits     = 180           ; 0..512 mark bits before message
+; cid_tail_mark_bits= 60            ; 0..256 mark bits after checksum
+; cid_timing        = after_ring    ; after_ring (during ringing) or before_ring
+; cid_after_ring_ms = 600           ; gap after the default 1 s first ring burst
+; cid_alert         = none         ; none, dtas, lr_dtas or rpas (before_ring)
+; cid_alert_ms      = 100          ; DT-AS duration
+; cid_alert_gap_ms  = 100          ; gap from alert end to FSK start
+; cid_lr_silence_ms = 120          ; polarity reversal to DT-AS gap
+; cid_rpas_ms       = 250          ; RP-AS pulse width
+; cid_rpas_wait_ms  = 600          ; RP-AS end to FSK start
+; cid_post_ms       = 300          ; FSK end to first normal ring
+
 ; mohinterpret = default
 
 ;[line1]

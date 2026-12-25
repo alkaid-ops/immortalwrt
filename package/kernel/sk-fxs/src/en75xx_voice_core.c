@@ -237,7 +237,7 @@ static long en75xx_voice_ioctl(struct file *file, unsigned int cmd,
 	case EN75XX_VOICE_SET_LINEFEED:
 		if (copy_from_user(&linefeed, (void __user *)arg, sizeof(linefeed)))
 			return -EFAULT;
-		if (linefeed > EN75XX_VOICE_LINEFEED_REVERSE)
+		if (linefeed > EN75XX_VOICE_LINEFEED_REVERSE_STANDBY)
 			return -EINVAL;
 		if (!line->slic_ops->set_linefeed)
 			return -EOPNOTSUPP;
@@ -276,6 +276,14 @@ static long en75xx_voice_ioctl(struct file *file, unsigned int cmd,
 		if (cid.month < 1 || cid.month > 12 ||
 		    cid.day < 1 || cid.day > 31 ||
 		    cid.hour > 23 || cid.minute > 59 || cid.reserved)
+			return -EINVAL;
+		if (cid.modulation > EN75XX_VOICE_CID_MOD_V23 ||
+		    cid.format > EN75XX_VOICE_CID_FMT_SDMF ||
+		    cid.seizure_bits > 512 || (cid.seizure_bits & 1) ||
+		    cid.mark_bits > 512 || cid.tail_mark_bits > 256 ||
+		    (cid.linefeed != EN75XX_VOICE_LINEFEED_STANDBY &&
+		     cid.linefeed != EN75XX_VOICE_LINEFEED_REVERSE_STANDBY) ||
+		    (cid.flags & ~EN75XX_VOICE_CID_F_IGNORE_HOOK))
 			return -EINVAL;
 		if (!memchr(cid.number, '\0', sizeof(cid.number)) ||
 		    !memchr(cid.name, '\0', sizeof(cid.name)))

@@ -158,11 +158,6 @@ static bool digital_loopback;
 module_param(digital_loopback, bool, 0444);
 MODULE_PARM_DESC(digital_loopback, "enable ProSLIC digital PCM loopback for bring-up tests");
 
-/* 1: pack the whole Bell-202 bit stream (exact seizure/mark framing) and use
- * the FSK block's raw 8-bit mode; 0: send async 8N1 bytes and 0xff overhead. */
-static int cid_raw = 1;
-module_param(cid_raw, int, 0644);
-MODULE_PARM_DESC(cid_raw, "use raw 8-bit FSK bit stream for Caller ID (default 1)");
 
 /* The ProSLIC counts its PCM start bit one PCLK after the TDM frame start. */
 static int slot_adj;
@@ -804,6 +799,9 @@ static int sk_set_linefeed(void *priv, enum en75xx_voice_linefeed state)
 	case EN75XX_VOICE_LINEFEED_REVERSE:
 		lf = LF_REV_ACTIVE;
 		break;
+	case EN75XX_VOICE_LINEFEED_REVERSE_STANDBY:
+		lf = LF_REV_OHT;
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -981,21 +979,39 @@ static int sk_get_faults(void *priv, u32 *faults)
 /* FSK Caller ID (Type 1, on-hook)                                     */
 /* ------------------------------------------------------------------ */
 
+/* Stock Si3218x preset: Bell 202 (Telcordia GR-30 / China). */
+static ProSLIC_FSK_Cfg sk_cid_fsk_bell202 = {
+	.fsk = { 0x2232000, 0x77C2000 },
+	.fskamp = { 0x3C0000, 0x200000 },
+	.fskfreq = { 0x6B60000, 0x79C0000 },
+	.eightBit = 0,
+	.fskdepth = 0,
+};
+
+/* ETSI EN 300 659-1 / BT SIN 227: ITU-T V.23 (1300/2100 Hz). */
+static ProSLIC_FSK_Cfg sk_cid_fsk_v23 = {
+	.fsk = { 0x26E4000, 0x694C000 },
+	.fskamp = { 0x14C000, 0xCA000 },
+	.fskfreq = { 0x6D20000, 0x78B0000 },
+	.eightBit = 0,
+	.fskdepth = 0,
+};
+
 static size_t sk_cid_build_mdmf(const struct en75xx_voice_cid *cid,
 				u8 *msg, size_t max)
 {
-	u8 params[64];
+	u8 params[96];
 	size_t plen = 0, nlen, namelen;
 	char dt[9];
 	unsigned int i;
-	int sum;
+	unsigned int sum;
 
 	nlen = strnlen(cid->number, sizeof(cid->number));
 	namelen = strnlen(cid->name, sizeof(cid->name));
-	if (nlen > 16)
-		nlen = 16;
-	if (namelen > 16)
-		namelen = 16;
+	if (nlen > 20)
+		nlen = 20;
+	if (namelen > 30)
+		namelen = 30;
 
 	scnprintf(dt, sizeof(dt), "%02u%02u%02u%02u",
 		  cid->month, cid->day, cid->hour, cid->minute);
@@ -1039,6 +1055,36 @@ static size_t sk_cid_build_mdmf(const struct en75xx_voice_cid *cid,
 	return 3 + plen;
 }
 
+static size_t sk_cid_build_sdmf(const struct en75xx_voice_cid *cid,
+				u8 *msg, size_t max)
+{
+	char dt[9];
+	size_t nlen, dlen, i;
+	unsigned int sum;
+
+	nlen = strnlen(cid->number, sizeof(cid->number));
+	if (nlen > 20)
+		nlen = 20;
+	scnprintf(dt, sizeof(dt), "%02u%02u%02u%02u",
+		  cid->month, cid->day, cid->hour, cid->minute);
+	dlen = 8 + (nlen ? nlen : 1);
+	if (dlen > 255 || 3 + dlen > max)
+		return 0;
+
+	msg[0] = 0x04;
+	msg[1] = (u8)dlen;
+	memcpy(msg + 2, dt, 8);
+	if (nlen)
+		memcpy(msg + 10, cid->number, nlen);
+	else
+		msg[10] = 'O';
+	sum = 0x04 + dlen;
+	for (i = 0; i < dlen; i++)
+		sum += msg[2 + i];
+	msg[2 + dlen] = (u8)(256 - (sum & 0xff));
+	return 3 + dlen;
+}
+
 static void sk_cid_push_bit(u8 *out, size_t *bitpos, unsigned int bit)
 {
 	size_t byte = *bitpos >> 3;
@@ -1061,46 +1107,30 @@ static void sk_cid_push_async(u8 *out, size_t *bitpos, u8 byte)
 	sk_cid_push_bit(out, bitpos, 1);	/* stop */
 }
 
-static size_t sk_cid_build_raw(const u8 *msg, size_t mlen,
-			       u8 *out, size_t outsz)
+static size_t sk_cid_build_stream(const u8 *msg, size_t mlen,
+				  const struct en75xx_voice_cid *cid,
+				  u8 *out, size_t outsz)
 {
-	size_t bits = 0, nbits = 300 + 180 + mlen * 10 + 60;
+	size_t bits = 0;
+	size_t nbits = cid->seizure_bits + cid->mark_bits +
+		       mlen * 10 + cid->tail_mark_bits;
 	unsigned int i;
 
 	if ((nbits + 7) / 8 > outsz)
 		return 0;
 	memset(out, 0, outsz);
 
-	for (i = 0; i < 300; i++)		/* channel seizure */
+	for (i = 0; i < cid->seizure_bits; i++)
 		sk_cid_push_bit(out, &bits, i & 1);
-	for (i = 0; i < 180; i++)		/* mark preamble */
+	for (i = 0; i < cid->mark_bits; i++)
 		sk_cid_push_bit(out, &bits, 1);
 	for (i = 0; i < mlen; i++)
 		sk_cid_push_async(out, &bits, msg[i]);
-	for (i = 0; i < 60; i++)		/* trailing mark */
+	for (i = 0; i < cid->tail_mark_bits; i++)
 		sk_cid_push_bit(out, &bits, 1);
 	while (bits & 7)
 		sk_cid_push_bit(out, &bits, 1);
 	return bits >> 3;
-}
-
-static size_t sk_cid_build_async(const u8 *msg, size_t mlen,
-				 u8 *out, size_t outsz)
-{
-	size_t p = 0;
-	unsigned int i;
-
-	if (30 + 18 + mlen + 6 > outsz)
-		return 0;
-	for (i = 0; i < 30; i++)
-		out[p++] = 0x55;
-	for (i = 0; i < 18; i++)
-		out[p++] = 0xff;		/* ~150 ms mark */
-	memcpy(out + p, msg, mlen);
-	p += mlen;
-	for (i = 0; i < 6; i++)
-		out[p++] = 0xff;		/* ~50 ms mark */
-	return p;
 }
 
 static int sk_fsk_wait_buffer(struct sk_fxs *s)
@@ -1122,7 +1152,8 @@ static int sk_fsk_wait_buffer(struct sk_fxs *s)
 	}
 }
 
-static int sk_fsk_send_stream(struct sk_fxs *s, const u8 *data, size_t len)
+static int sk_fsk_send_stream(struct sk_fxs *s, const u8 *data, size_t len,
+			      bool ignore_hook)
 {
 	size_t sent, chunk;
 	u8 avail;
@@ -1131,7 +1162,6 @@ static int sk_fsk_send_stream(struct sk_fxs *s, const u8 *data, size_t len)
 	if (!len)
 		return -EINVAL;
 
-	/* Clear any stale FSK-buffer status before loading the FIFO. */
 	ProSLIC_CheckCIDBuffer(s->channel, &avail);
 
 	chunk = min_t(size_t, len, 8);
@@ -1143,9 +1173,11 @@ static int sk_fsk_send_stream(struct sk_fxs *s, const u8 *data, size_t len)
 		ret = sk_fsk_wait_buffer(s);
 		if (ret)
 			return ret;
-		ret = sk_get_hook(s);
-		if (ret)
-			return ret < 0 ? ret : -EBUSY;
+		if (!ignore_hook) {
+			ret = sk_get_hook(s);
+			if (ret)
+				return ret < 0 ? ret : -EBUSY;
+		}
 		chunk = min_t(size_t, len - sent, 7);
 		if (ProSLIC_SendCID(s->channel, (uInt8 *)(data + sent),
 				    chunk) != RC_NONE)
@@ -1153,8 +1185,6 @@ static int sk_fsk_send_stream(struct sk_fxs *s, const u8 *data, size_t len)
 		sent += chunk;
 	}
 
-	/* Wait for the FIFO to hand the last byte to the modulator, then
-	 * leave one character time of mark before shutting FSK off. */
 	ret = sk_fsk_wait_buffer(s);
 	if (ret)
 		return ret;
@@ -1165,43 +1195,53 @@ static int sk_fsk_send_stream(struct sk_fxs *s, const u8 *data, size_t len)
 static int sk_send_cid(void *priv, const struct en75xx_voice_cid *cid)
 {
 	struct sk_fxs *s = priv;
-	u8 msg[64], stream[160];
+	u8 msg[96], stream[320];
 	size_t mlen, slen;
 	u8 omode, irqen1, avail, lfstate;
+	u8 target_lf;
+	ProSLIC_FSK_Cfg *fsk;
 	int hook, ret;
 
 	if (sk_reg_read(s, 0, PROSLIC_REG_LINEFEED, &lfstate))
 		return -EIO;
 	if ((lfstate & 0xf) == LF_RINGING)
 		return -EBUSY;
-	hook = sk_get_hook(s);
-	if (hook < 0)
-		return hook;
-	if (hook)
-		return -EBUSY;
+	if (!(cid->flags & EN75XX_VOICE_CID_F_IGNORE_HOOK)) {
+		hook = sk_get_hook(s);
+		if (hook < 0)
+			return hook;
+		if (hook)
+			return -EBUSY;
+	}
 
-	mlen = sk_cid_build_mdmf(cid, msg, sizeof(msg));
+	if (cid->format == EN75XX_VOICE_CID_FMT_SDMF)
+		mlen = sk_cid_build_sdmf(cid, msg, sizeof(msg));
+	else
+		mlen = sk_cid_build_mdmf(cid, msg, sizeof(msg));
 	if (!mlen)
 		return -EINVAL;
-	if (cid_raw)
-		slen = sk_cid_build_raw(msg, mlen, stream, sizeof(stream));
-	else
-		slen = sk_cid_build_async(msg, mlen, stream, sizeof(stream));
+	slen = sk_cid_build_stream(msg, mlen, cid, stream, sizeof(stream));
 	if (!slen)
 		return -EINVAL;
+	fsk = cid->modulation == EN75XX_VOICE_CID_MOD_V23 ?
+	      &sk_cid_fsk_v23 : &sk_cid_fsk_bell202;
+	target_lf = cid->linefeed == EN75XX_VOICE_LINEFEED_REVERSE_STANDBY ?
+		    LF_REV_OHT : LF_FWD_OHT;
 
 	mutex_lock(&s->tone_lock);
 	WRITE_ONCE(s->cid_busy, true);
-	ret = sk_linefeed_raw(s, LF_FWD_OHT);
+	ret = sk_linefeed_raw(s, target_lf);
 	if (ret)
 		goto out;
-	hook = sk_get_hook(s);
-	if (hook) {
-		ret = hook < 0 ? hook : -EBUSY;
-		goto out;
+	if (!(cid->flags & EN75XX_VOICE_CID_F_IGNORE_HOOK)) {
+		hook = sk_get_hook(s);
+		if (hook) {
+			ret = hook < 0 ? hook : -EBUSY;
+			goto out;
+		}
 	}
 
-	if (ProSLIC_FSKSetup(s->channel, 0) != RC_NONE) {
+	if (ProSLIC_FSKSetupPtr(s->channel, fsk) != RC_NONE) {
 		ret = -EIO;
 		goto out;
 	}
@@ -1209,10 +1249,8 @@ static int sk_send_cid(void *priv, const struct en75xx_voice_cid *cid)
 		ret = -EIO;
 		goto out;
 	}
-	if (cid_raw)
-		omode |= 0x80;
-	else
-		omode &= ~0x80;
+	/* Raw 8-bit mode: the bit stream carries its own start/stop bits. */
+	omode |= 0x80;
 	if (sk_reg_write(s, 0, PROSLIC_REG_OMODE, omode)) {
 		ret = -EIO;
 		goto out;
@@ -1232,7 +1270,8 @@ static int sk_send_cid(void *priv, const struct en75xx_voice_cid *cid)
 		ret = -EIO;
 		goto out_restore;
 	}
-	ret = sk_fsk_send_stream(s, stream, slen);
+	ret = sk_fsk_send_stream(s, stream, slen,
+				 cid->flags & EN75XX_VOICE_CID_F_IGNORE_HOOK);
 	if (ProSLIC_DisableCID(s->channel) != RC_NONE && !ret)
 		ret = -EIO;
 

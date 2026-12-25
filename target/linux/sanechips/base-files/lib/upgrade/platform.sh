@@ -535,9 +535,11 @@ skd_do_upgrade() { # <sysupgrade tar>
 		echo "SK-D743S: readback validation failed" >&2
 		skd_upgrade_failed
 	fi
-	if ! skd_others_set_bootnum 0; then
-		echo "SK-D743S: failed to keep BootImageNum=0" >&2
-		skd_upgrade_failed
+	if [ "$(skd_others_bootnum 2>/dev/null)" != "0" ]; then
+		if ! skd_others_set_bootnum 0; then
+			echo "SK-D743S: failed to keep BootImageNum=0" >&2
+			skd_upgrade_failed
+		fi
 	fi
 	sync
 	echo "SK-D743S: kernel written and verified; BootImageNum=0; rebooting"
@@ -586,16 +588,8 @@ platform_check_image() {
 		return $?
 		;;
 	skyworth,sk-d743s)
-		# The guarded slot updater below is kept for later hardware
-		# validation, but remains locked off by default. Even optional
-		# logic must not write flash until the stock U-Boot slot boot,
-		# sysupgrade path and NAND write/readback have been verified on
-		# the real unit.
-		if [ ! -e /etc/sk-d743s/allow-sysupgrade ]; then
-			echo "SK-D743S: firmware flashing is disabled until verified on hardware"
-			echo "SK-D743S: create /etc/sk-d743s/allow-sysupgrade only after RAM-boot validation"
-			return 74
-		fi
+		# 6-MTD single-kernel layout: validate sysupgrade tar, 32 MiB slot
+		# envelope and full slot/uImage CRCs before allowing flash writes.
 		skd_check_image "$1"
 		return $?
 		;;
@@ -612,11 +606,6 @@ platform_do_upgrade() {
 		h3600_do_upgrade "$1"
 		;;
 	skyworth,sk-d743s)
-		if [ ! -e /etc/sk-d743s/allow-sysupgrade ]; then
-			echo "SK-D743S: refusing to write flash (missing /etc/sk-d743s/allow-sysupgrade)" >&2
-			skd_upgrade_failed
-			return 1
-		fi
 		skd_do_upgrade "$1"
 		;;
 	*)

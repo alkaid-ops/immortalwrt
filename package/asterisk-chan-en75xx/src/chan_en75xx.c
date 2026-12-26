@@ -49,6 +49,7 @@
 #include "asterisk/dsp.h"
 #include "asterisk/format_cache.h"
 #include "asterisk/indications.h"
+#include "asterisk/localtime.h"
 #include "asterisk/musiconhold.h"
 #include "asterisk/say.h"
 #include "asterisk/stringfields.h"
@@ -70,6 +71,23 @@ enum en75xx_state {
 	EN75XX_DIALING,		/* off-hook, collecting digits */
 	EN75XX_RINGING,		/* we are ringing the phone */
 	EN75XX_UP,
+};
+
+enum en75xx_cid_profile {
+	EN75XX_CID_PROFILE_BELLCORE = 0,	/* Bell 202, after first ring */
+	EN75XX_CID_PROFILE_ETSI_RING,		/* V.23, after first ring */
+	EN75XX_CID_PROFILE_ETSI_DTAS,		/* V.23, DT-AS before ring */
+	EN75XX_CID_PROFILE_ETSI_LR_DTAS,	/* V.23, reversal + DT-AS */
+	EN75XX_CID_PROFILE_ETSI_RP_AS,		/* V.23, ringing pulse alert */
+	EN75XX_CID_PROFILE_BT,			/* V.23, BT SIN 227 */
+	EN75XX_CID_PROFILE_CUSTOM,		/* explicit parameters */
+};
+
+enum en75xx_cid_alert {
+	EN75XX_CID_ALERT_NONE = 0,
+	EN75XX_CID_ALERT_DTAS,
+	EN75XX_CID_ALERT_LR_DTAS,
+	EN75XX_CID_ALERT_RP_AS,
 };
 
 struct en75xx_notch {
@@ -104,6 +122,24 @@ struct en75xx_pvt {
 	char exten[AST_MAX_EXTENSION];
 	char cid_num[AST_MAX_EXTENSION];
 	char cid_name[AST_MAX_EXTENSION];
+	/* FSK Type-1 Caller ID signal profile */
+	unsigned int cid_enabled;
+	unsigned int cid_profile;
+	unsigned int cid_after_ring;
+	unsigned int cid_modulation;
+	unsigned int cid_format;
+	unsigned int cid_seizure_bits;
+	unsigned int cid_mark_bits;
+	unsigned int cid_tail_mark_bits;
+	unsigned int cid_alert;
+	unsigned int cid_alert_ms;
+	unsigned int cid_alert_gap_ms;
+	unsigned int cid_lr_silence_ms;
+	unsigned int cid_after_ring_ms;
+	unsigned int cid_post_ms;
+	unsigned int cid_rpas_ms;
+	unsigned int cid_rpas_wait_ms;
+	int cid_level_db;
 	char language[MAX_LANGUAGE];
 	char mohinterpret[MAX_MUSICCLASS];
 	unsigned int immediate:1;
@@ -374,6 +410,203 @@ static void line_flush(struct en75xx_pvt *p)
 {
 	ioctl(p->fd, EN75XX_VOICE_FLUSH);
 	p->partial_len = 0;
+}
+
+static void cid_profile_defaults(struct en75xx_pvt *p, unsigned int profile)
+{
+	p->cid_profile = profile;
+	p->cid_after_ring = 1;
+	p->cid_modulation = EN75XX_VOICE_CID_MOD_BELL202;
+	p->cid_format = EN75XX_VOICE_CID_FMT_MDMF;
+	p->cid_seizure_bits = 300;
+	p->cid_mark_bits = 180;
+	p->cid_tail_mark_bits = 60;
+	p->cid_alert = EN75XX_CID_ALERT_NONE;
+	p->cid_alert_ms = 100;
+	p->cid_alert_gap_ms = 100;
+	p->cid_lr_silence_ms = 120;
+	p->cid_after_ring_ms = 600;
+	p->cid_post_ms = 300;
+	p->cid_rpas_ms = 250;
+	p->cid_rpas_wait_ms = 600;
+	p->cid_level_db = -14;
+
+	switch (profile) {
+	case EN75XX_CID_PROFILE_ETSI_RING:
+		p->cid_modulation = EN75XX_VOICE_CID_MOD_V23;
+		p->cid_mark_bits = 80;
+		p->cid_tail_mark_bits = 10;
+		break;
+	case EN75XX_CID_PROFILE_ETSI_DTAS:
+		p->cid_after_ring = 0;
+		p->cid_modulation = EN75XX_VOICE_CID_MOD_V23;
+		p->cid_mark_bits = 80;
+		p->cid_tail_mark_bits = 10;
+		p->cid_alert = EN75XX_CID_ALERT_DTAS;
+		p->cid_alert_ms = 100;
+		p->cid_alert_gap_ms = 100;
+		p->cid_post_ms = 300;
+		break;
+	case EN75XX_CID_PROFILE_ETSI_LR_DTAS:
+		p->cid_after_ring = 0;
+		p->cid_modulation = EN75XX_VOICE_CID_MOD_V23;
+		p->cid_mark_bits = 80;
+		p->cid_tail_mark_bits = 10;
+		p->cid_alert = EN75XX_CID_ALERT_LR_DTAS;
+		p->cid_alert_ms = 100;
+		p->cid_alert_gap_ms = 80;
+		p->cid_lr_silence_ms = 120;
+		p->cid_post_ms = 300;
+		break;
+	case EN75XX_CID_PROFILE_ETSI_RP_AS:
+		p->cid_after_ring = 0;
+		p->cid_modulation = EN75XX_VOICE_CID_MOD_V23;
+		p->cid_mark_bits = 80;
+		p->cid_tail_mark_bits = 10;
+		p->cid_alert = EN75XX_CID_ALERT_RP_AS;
+		p->cid_rpas_ms = 250;
+		p->cid_rpas_wait_ms = 600;
+		p->cid_post_ms = 300;
+		break;
+	case EN75XX_CID_PROFILE_BT:
+		p->cid_after_ring = 0;
+		p->cid_modulation = EN75XX_VOICE_CID_MOD_V23;
+		p->cid_mark_bits = 80;
+		p->cid_tail_mark_bits = 10;
+		p->cid_alert = EN75XX_CID_ALERT_LR_DTAS;
+		p->cid_alert_ms = 100;
+		p->cid_alert_gap_ms = 60;
+		p->cid_lr_silence_ms = 120;
+		p->cid_post_ms = 300;
+		break;
+	case EN75XX_CID_PROFILE_CUSTOM:
+		/* Start from Bellcore values and apply explicit overrides. */
+		break;
+	case EN75XX_CID_PROFILE_BELLCORE:
+	default:
+		p->cid_profile = EN75XX_CID_PROFILE_BELLCORE;
+		break;
+	}
+}
+
+static int cid_apply_standard(struct en75xx_pvt *p, const char *name)
+{
+	if (!name)
+		return -1;
+	if (!strcasecmp(name, "bellcore") || !strcasecmp(name, "telcordia") ||
+	    !strcasecmp(name, "bell202") || !strcasecmp(name, "china") ||
+	    !strcasecmp(name, "us") || !strcasecmp(name, "na"))
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_BELLCORE);
+	else if (!strcasecmp(name, "etsi") || !strcasecmp(name, "etsi_ring") ||
+		 !strcasecmp(name, "etsi_during_ring"))
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_ETSI_RING);
+	else if (!strcasecmp(name, "etsi_dtas") ||
+		 !strcasecmp(name, "etsi_dtas_before_ring"))
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_ETSI_DTAS);
+	else if (!strcasecmp(name, "etsi_lrdtas") ||
+		 !strcasecmp(name, "etsi_lr_dtas") ||
+		 !strcasecmp(name, "etsi_lr_dtas_before_ring"))
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_ETSI_LR_DTAS);
+	else if (!strcasecmp(name, "etsi_rpas") ||
+		 !strcasecmp(name, "etsi_rp_as") ||
+		 !strcasecmp(name, "etsi_rpas_before_ring"))
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_ETSI_RP_AS);
+	else if (!strcasecmp(name, "bt") || !strcasecmp(name, "sin227") ||
+		 !strcasecmp(name, "uk"))
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_BT);
+	else if (!strcasecmp(name, "custom"))
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_CUSTOM);
+	else
+		return -1;
+	return 0;
+}
+
+static void cid_copy_number(char *dst, size_t dstsz, const char *src)
+{
+	size_t n = 0;
+
+	if (!src)
+		src = "";
+	for (; *src && n + 1 < dstsz; src++) {
+		if ((*src >= '0' && *src <= '9') || *src == '+' ||
+		    *src == '*' || *src == '#')
+			dst[n++] = *src;
+	}
+	dst[n] = '\0';
+}
+
+static void cid_copy_name(char *dst, size_t dstsz, const char *src)
+{
+	size_t n = 0;
+
+	if (!src)
+		src = "";
+	for (; *src && n + 1 < dstsz; src++) {
+		unsigned char c = (unsigned char)*src;
+
+		if (c >= 0x20 && c <= 0x7e)
+			dst[n++] = c;
+	}
+	dst[n] = '\0';
+}
+
+static int line_start_cid(struct en75xx_pvt *p, const char *number,
+			  const char *name)
+{
+	struct en75xx_voice_cid cid = {};
+	struct timeval now;
+	struct ast_tm tm;
+
+	if (!(p->caps & EN75XX_VOICE_CAP_CID))
+		return -1;
+
+	now = ast_tvnow();
+	if (!ast_localtime(&now, &tm, NULL)) {
+		ast_log(LOG_WARNING, "%s: CID localtime failed\n", p->device);
+		return -1;
+	}
+	cid.month = tm.tm_mon + 1;
+	cid.day = tm.tm_mday;
+	cid.hour = tm.tm_hour;
+	cid.minute = tm.tm_min;
+	cid_copy_number(cid.number, sizeof(cid.number), number);
+	cid_copy_name(cid.name, sizeof(cid.name), name);
+	cid.modulation = p->cid_modulation;
+	cid.format = p->cid_format;
+	cid.seizure_bits = p->cid_seizure_bits;
+	cid.mark_bits = p->cid_mark_bits;
+	cid.tail_mark_bits = p->cid_tail_mark_bits;
+	cid.after_ring_ms = p->cid_after_ring_ms;
+	cid.alert_gap_ms = p->cid_alert_gap_ms;
+	cid.lr_silence_ms = p->cid_lr_silence_ms;
+	cid.ring_pulse_ms = p->cid_rpas_ms;
+	cid.ring_wait_ms = p->cid_rpas_wait_ms;
+	cid.post_ms = p->cid_post_ms;
+	cid.level_tenth_db = p->cid_level_db * 10;
+
+	if (p->cid_after_ring) {
+		cid.alert = EN75XX_VOICE_CID_ALERT_AFTER_RING;
+	} else {
+		switch (p->cid_alert) {
+		case EN75XX_CID_ALERT_DTAS:
+			cid.alert = EN75XX_VOICE_CID_ALERT_DTAS;
+			break;
+		case EN75XX_CID_ALERT_LR_DTAS:
+			cid.alert = EN75XX_VOICE_CID_ALERT_LR_DTAS;
+			break;
+		case EN75XX_CID_ALERT_RP_AS:
+			cid.alert = EN75XX_VOICE_CID_ALERT_RP_AS;
+			break;
+		default:
+			return -1;
+		}
+	}
+	if (ioctl(p->fd, EN75XX_VOICE_SEND_CID, &cid)) {
+		ast_log(LOG_WARNING, "%s: start CID sequence failed: %s\n",
+			p->device, strerror(errno));
+		return -1;
+	}
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -749,6 +982,21 @@ static struct ast_channel *en75xx_request(const char *type,
 static int en75xx_call(struct ast_channel *ast, const char *dest, int timeout)
 {
 	struct en75xx_pvt *p = ast_channel_tech_pvt(ast);
+	const struct ast_party_caller *caller = ast_channel_caller(ast);
+	const char *src_number = NULL, *src_name = NULL;
+	char number[32], name[32];
+	int cid_run, cid_started = 0;
+
+	if (caller->id.number.valid && !ast_strlen_zero(caller->id.number.str))
+		src_number = caller->id.number.str;
+	if (caller->id.name.valid && !ast_strlen_zero(caller->id.name.str))
+		src_name = caller->id.name.str;
+	if (ast_strlen_zero(src_number))
+		src_number = p->cid_num;
+	if (ast_strlen_zero(src_name))
+		src_name = p->cid_name;
+	cid_copy_number(number, sizeof(number), src_number);
+	cid_copy_name(name, sizeof(name), src_name);
 
 	ast_mutex_lock(&p->lock);
 
@@ -758,9 +1006,20 @@ static int en75xx_call(struct ast_channel *ast, const char *dest, int timeout)
 	}
 
 	line_flush(p);
-	if (line_set_ring(p, 1)) {
-		ast_mutex_unlock(&p->lock);
-		return -1;
+	cid_run = (p->caps & EN75XX_VOICE_CAP_CID) && p->cid_enabled;
+	if (cid_run && !line_start_cid(p, number, name)) {
+		cid_started = 1;
+		p->ringing = 1;
+		ast_verb(3, "%s: started FSK Caller ID '%s' <%s> (%s)\n",
+			 p->device, ast_strlen_zero(name) ? "" : name,
+			 ast_strlen_zero(number) ? "" : number,
+			 p->cid_after_ring ? "after first ring" : "before ring");
+	}
+	if (!cid_started) {
+		if (line_set_ring(p, 1)) {
+			ast_mutex_unlock(&p->lock);
+			return -1;
+		}
 	}
 	p->state = EN75XX_RINGING;
 
@@ -1169,6 +1428,17 @@ static int load_config(int reload)
 		p->dialtone_freq1 = 0;
 		p->dialtone_freq2 = 0;
 		p->dialtone_level = -18;
+		p->cid_enabled = 1;
+		cid_profile_defaults(p, EN75XX_CID_PROFILE_BELLCORE);
+
+		/* Pick the standard first so explicit options can override it. */
+		for (v = ast_variable_browse(cfg, cat); v; v = v->next) {
+			if (!strcasecmp(v->name, "cid_standard") &&
+			    cid_apply_standard(p, v->value))
+				ast_log(LOG_WARNING,
+					"[%s]: unknown cid_standard '%s'; using bellcore\n",
+					cat, v->value);
+		}
 
 		for (v = ast_variable_browse(cfg, cat); v; v = v->next) {
 			if (!strcasecmp(v->name, "device"))
@@ -1211,10 +1481,127 @@ static int load_config(int reload)
 				p->dialtone_freq2 = atoi(v->value);
 			else if (!strcasecmp(v->name, "dialtone_level"))
 				p->dialtone_level = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_standard")) {
+				/* applied in the first pass above */
+			} else if (!strcasecmp(v->name, "cid_enabled"))
+				p->cid_enabled = ast_true(v->value);
+			else if (!strcasecmp(v->name, "cid_format")) {
+				if (!strcasecmp(v->value, "mdmf"))
+					p->cid_format = EN75XX_VOICE_CID_FMT_MDMF;
+				else if (!strcasecmp(v->value, "sdmf"))
+					p->cid_format = EN75XX_VOICE_CID_FMT_SDMF;
+				else
+					ast_log(LOG_WARNING,
+						"[%s]: unknown cid_format '%s'\n",
+						cat, v->value);
+			} else if (!strcasecmp(v->name, "cid_modulation")) {
+				if (!strcasecmp(v->value, "bell202") ||
+				    !strcasecmp(v->value, "bell202a"))
+					p->cid_modulation = EN75XX_VOICE_CID_MOD_BELL202;
+				else if (!strcasecmp(v->value, "v23") ||
+					 !strcasecmp(v->value, "itu_v23"))
+					p->cid_modulation = EN75XX_VOICE_CID_MOD_V23;
+				else
+					ast_log(LOG_WARNING,
+						"[%s]: unknown cid_modulation '%s'\n",
+						cat, v->value);
+			} else if (!strcasecmp(v->name, "cid_seizure_bits"))
+				p->cid_seizure_bits = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_mark_bits"))
+				p->cid_mark_bits = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_tail_mark_bits"))
+				p->cid_tail_mark_bits = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_timing")) {
+				if (!strcasecmp(v->value, "before_ring") ||
+				    !strcasecmp(v->value, "before"))
+					p->cid_after_ring = 0;
+				else if (!strcasecmp(v->value, "after_ring") ||
+					 !strcasecmp(v->value, "during_ring") ||
+					 !strcasecmp(v->value, "during") ||
+					 !strcasecmp(v->value, "after"))
+					p->cid_after_ring = 1;
+				else
+					ast_log(LOG_WARNING,
+						"[%s]: unknown cid_timing '%s'\n",
+						cat, v->value);
+			} else if (!strcasecmp(v->name, "cid_alert")) {
+				if (!strcasecmp(v->value, "none"))
+					p->cid_alert = EN75XX_CID_ALERT_NONE;
+				else if (!strcasecmp(v->value, "dtas"))
+					p->cid_alert = EN75XX_CID_ALERT_DTAS;
+				else if (!strcasecmp(v->value, "lr_dtas") ||
+					 !strcasecmp(v->value, "lrdtas"))
+					p->cid_alert = EN75XX_CID_ALERT_LR_DTAS;
+				else if (!strcasecmp(v->value, "rpas") ||
+					 !strcasecmp(v->value, "rp_as"))
+					p->cid_alert = EN75XX_CID_ALERT_RP_AS;
+				else
+					ast_log(LOG_WARNING,
+						"[%s]: unknown cid_alert '%s'\n",
+						cat, v->value);
+			} else if (!strcasecmp(v->name, "cid_alert_ms"))
+				p->cid_alert_ms = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_alert_gap_ms"))
+				p->cid_alert_gap_ms = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_lr_silence_ms"))
+				p->cid_lr_silence_ms = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_after_ring_ms"))
+				p->cid_after_ring_ms = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_post_ms"))
+				p->cid_post_ms = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_rpas_ms"))
+				p->cid_rpas_ms = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_rpas_wait_ms"))
+				p->cid_rpas_wait_ms = atoi(v->value);
+			else if (!strcasecmp(v->name, "cid_level_db"))
+				p->cid_level_db = atoi(v->value);
 			else
 				ast_log(LOG_WARNING,
 					"[%s]: unknown option '%s'\n", cat,
 					v->name);
+		}
+
+		if (p->cid_seizure_bits > 512 || (p->cid_seizure_bits & 1) ||
+		    p->cid_mark_bits > 512 || p->cid_tail_mark_bits > 256 ||
+		    p->cid_modulation > EN75XX_VOICE_CID_MOD_V23 ||
+		    p->cid_format > EN75XX_VOICE_CID_FMT_SDMF ||
+		    p->cid_alert > EN75XX_CID_ALERT_RP_AS ||
+		    p->cid_after_ring_ms > 1900 ||
+		    p->cid_alert_gap_ms > 5000 || p->cid_lr_silence_ms > 5000 ||
+		    p->cid_post_ms > 5000 || p->cid_rpas_wait_ms > 5000 ||
+		    p->cid_level_db < -90 || p->cid_level_db > 0 ||
+		    (p->cid_alert == EN75XX_CID_ALERT_RP_AS &&
+		     (p->cid_rpas_ms < 50 || p->cid_rpas_ms > 1000))) {
+			ast_log(LOG_WARNING,
+				"[%s]: invalid cid_* settings; using bellcore profile\n",
+				cat);
+			cid_profile_defaults(p, EN75XX_CID_PROFILE_BELLCORE);
+		}
+		if (p->cid_alert_ms != 100)
+			ast_log(LOG_WARNING,
+				"[%s]: cid_alert_ms is fixed at 100 ms on DXS\n",
+				cat);
+		if (p->cid_after_ring &&
+		    p->cid_alert != EN75XX_CID_ALERT_NONE) {
+			ast_log(LOG_WARNING,
+				"[%s]: cid_alert is ignored for after_ring timing\n",
+				cat);
+			p->cid_alert = EN75XX_CID_ALERT_NONE;
+		}
+		if (!p->cid_after_ring &&
+		    p->cid_alert == EN75XX_CID_ALERT_NONE) {
+			ast_log(LOG_WARNING,
+				"[%s]: pre-ring CID requires cid_alert dtas/lr_dtas/rpas; using after_ring\n",
+				cat);
+			p->cid_after_ring = 1;
+		}
+		if (p->cid_modulation == EN75XX_VOICE_CID_MOD_BELL202 &&
+		    !p->cid_after_ring) {
+			ast_log(LOG_WARNING,
+				"[%s]: Bell 202 only supports after_ring timing here; using after_ring\n",
+				cat);
+			p->cid_after_ring = 1;
+			p->cid_alert = EN75XX_CID_ALERT_NONE;
 		}
 
 		if (line_open(p)) {

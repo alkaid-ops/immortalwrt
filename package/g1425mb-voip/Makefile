@@ -5,7 +5,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g1425mb-voip
 PKG_VERSION:=1.0
-PKG_RELEASE:=4
+PKG_RELEASE:=6
 PKG_LICENSE:=GPL-2.0-only
 PKGARCH:=all
 
@@ -25,7 +25,7 @@ define Package/g1425mb-voip
   SECTION:=net
   CATEGORY:=Network
   TITLE:=G-1425-MB FXS VoIP glue (Asterisk + chan_en75xx)
-  DEPENDS:=@TARGET_econet +asterisk +asterisk-chan-en75xx +g1425mb-fxs
+  DEPENDS:=@TARGET_econet +asterisk +asterisk-chan-en75xx +g1425mb-fxs +zoneinfo-asia
 endef
 
 define Package/g1425mb-voip/description

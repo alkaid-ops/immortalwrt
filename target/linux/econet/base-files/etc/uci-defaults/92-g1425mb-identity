@@ -5,6 +5,7 @@
 uci -q batch <<'EOF'
 set system.@system[0].hostname='G1425MB'
 set system.@system[0].timezone='CST-8'
+set system.@system[0].zonename='Asia/Shanghai'
 set system.ntp=timeserver
 set system.ntp.enabled='1'
 set system.ntp.enable_server='0'

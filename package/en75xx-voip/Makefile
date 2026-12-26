@@ -20,7 +20,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=en75xx-voip
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 
 include $(CURDIR)/airoha-voip.mk
 
@@ -123,6 +123,7 @@ define Build/Configure
 			--with-kernel-module \
 			--enable-tapi3 \
 			--enable-kernel-api \
+			--enable-cid \
 			--enable-ring-engine \
 			--disable-ring-adaptive-bittime \
 			--enable-tone-generator \

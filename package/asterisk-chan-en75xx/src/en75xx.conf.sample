@@ -36,6 +36,41 @@ hardware_dtmf = no
 ; dialtone_volume  = 0             ; 0 uses Asterisk's default volume
 ; callprogress_volume = 0          ; 0 uses Asterisk's default volume
 
+
+; FSK Caller ID (Type-1, on-hook) for incoming calls. The DXS SLIC
+; hardware generates the FSK and follows the selected alert sequence;
+; date/time, number and name are sent as MDMF or SDMF.
+;
+; cid_standard presets:
+;   bellcore [default]  Bell 202, 300 seizure, 180 mark, MDMF, after the
+;                       first 1 s ring burst + 0.6 s gap (China, North
+;                       America, Australia, ...)
+;   etsi                V.23, 80 mark / 10 tail mark, MDMF, after the first
+;                       ring burst + 0.6 s gap
+;   etsi_dtas           V.23, DT-AS (2130+2750 Hz, 100 ms) before ring
+;   etsi_lrdtas         V.23, line reversal + DT-AS before ring
+;   etsi_rpas           V.23, ring pulse alert before ring
+;   bt                  V.23, BT SIN 227 (reversal + DT-AS)
+;   custom              start from Bellcore values and apply cid_* below
+;
+; cid_standard      = bellcore
+; cid_enabled       = yes
+; cid_format        = mdmf          ; mdmf (time+number+name) or sdmf
+; cid_modulation    = bell202       ; bell202 (1200/2200 Hz) or v23 (1300/2100)
+; cid_seizure_bits  = 300           ; even, 0..512 (alternating 0/1)
+; cid_mark_bits     = 180           ; 0..512 mark bits before message
+; cid_tail_mark_bits= 60            ; 0..256 mark bits after checksum
+; cid_timing        = after_ring    ; after_ring (during ringing) or before_ring
+; cid_after_ring_ms = 600           ; gap after the default 1 s first ring burst
+; cid_alert         = none          ; none, dtas, lr_dtas or rpas (before_ring)
+; cid_alert_ms      = 100           ; DT-AS duration (fixed 100 ms on DXS)
+; cid_alert_gap_ms  = 100           ; gap from alert end to FSK start
+; cid_lr_silence_ms = 120           ; polarity reversal to DT-AS gap
+; cid_rpas_ms       = 250           ; RP-AS pulse width
+; cid_rpas_wait_ms  = 600           ; RP-AS end to FSK start
+; cid_post_ms       = 300           ; FSK end to next ring/restore
+; cid_level_db      = -14           ; FSK level, dB (TAPI levelTX)
+
 ; mohinterpret = default
 
 ;[line1]

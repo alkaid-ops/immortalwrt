@@ -1,0 +1,520 @@
+diff -ruN en75xx-patch-base/include/en75xx_voice.h en75xx-patch-new/include/en75xx_voice.h
+--- a/include/en75xx_voice.h	2026-12-26 13:42:13.295000000 +0800
++++ b/include/en75xx_voice.h	2026-12-26 13:47:35.338000000 +0800
+@@ -68,6 +68,8 @@
+ 	int (*get_faults)(void *priv, u32 *faults);
+ 	/* Optional: play a tone from the SLIC's own oscillators. */
+ 	int (*set_tone)(void *priv, const struct en75xx_voice_tone *tone);
++	/* Optional: start a CID + ring call sequence on the SLIC. */
++	int (*start_cid)(void *priv, const struct en75xx_voice_cid *cid);
+ };
+ 
+ struct en75xx_pcm {
+diff -ruN en75xx-patch-base/include/uapi/linux/en75xx_voice.h en75xx-patch-new/include/uapi/linux/en75xx_voice.h
+--- a/include/uapi/linux/en75xx_voice.h	2026-12-26 13:42:13.293000000 +0800
++++ b/include/uapi/linux/en75xx_voice.h	2026-12-26 13:47:35.334000000 +0800
+@@ -42,6 +42,7 @@
+ #define EN75XX_VOICE_CAP_LINEFEED (1U << 2)
+ #define EN75XX_VOICE_CAP_PCM (1U << 3)
+ #define EN75XX_VOICE_CAP_TONE (1U << 4)
++#define EN75XX_VOICE_CAP_CID (1U << 5)
+ 
+ struct en75xx_voice_line_state {
+ 	__u32 hook;
+@@ -84,6 +85,54 @@
+ 	__u64 dma_errors;
+ };
+ 
++enum en75xx_voice_cid_modulation {
++	EN75XX_VOICE_CID_MOD_BELL202 = 0,	/* 1200/2200 Hz, 1200 baud */
++	EN75XX_VOICE_CID_MOD_V23 = 1,		/* 1300/2100 Hz, 1200 baud */
++};
++
++enum en75xx_voice_cid_format {
++	EN75XX_VOICE_CID_FMT_MDMF = 0,		/* multiple data message format */
++	EN75XX_VOICE_CID_FMT_SDMF = 1,		/* single data message format */
++};
++
++enum en75xx_voice_cid_alert {
++	EN75XX_VOICE_CID_ALERT_AFTER_RING = 0,	/* first ring burst, then FSK */
++	EN75XX_VOICE_CID_ALERT_DTAS = 1,	/* DT-AS tone, then FSK, then ring */
++	EN75XX_VOICE_CID_ALERT_LR_DTAS = 2,	/* reversal + DT-AS, then FSK */
++	EN75XX_VOICE_CID_ALERT_RP_AS = 3,	/* ring pulse, then FSK, then ring */
++};
++
++/*
++ * Start a Type-1 (on-hook) FSK Caller ID call sequence. On the DXS SLIC
++ * this drives the MaxLinear TAPI CID engine, which performs the selected
++ * alerting timing and starts the normal ring cadence after the CID data.
++ * date/time is sent as MMDDHHMM in MDMF/SDMF; an empty number or name is
++ * sent as the corresponding "absent" parameter.
++ */
++struct en75xx_voice_cid {
++	__u32 month;		/* 1..12 */
++	__u32 day;		/* 1..31 */
++	__u32 hour;		/* 0..23 */
++	__u32 minute;		/* 0..59 */
++	__u32 reserved;		/* must be zero */
++	char number[32];	/* NUL-terminated, digits and +*# */
++	char name[32];		/* NUL-terminated printable ASCII */
++	__u32 modulation;	/* enum en75xx_voice_cid_modulation */
++	__u32 format;		/* enum en75xx_voice_cid_format */
++	__u32 seizure_bits;	/* 0..512, even */
++	__u32 mark_bits;	/* 0..512 */
++	__u32 tail_mark_bits;	/* 0..256 */
++	__u32 alert;		/* enum en75xx_voice_cid_alert */
++	__u32 after_ring_ms;	/* wait after first ring burst (AFTER_RING) */
++	__u32 alert_gap_ms;	/* gap after DT-AS before FSK */
++	__u32 lr_silence_ms;	/* reversal to DT-AS gap */
++	__u32 ring_pulse_ms;	/* RP-AS pulse width */
++	__u32 ring_wait_ms;	/* RP-AS end to FSK gap */
++	__u32 post_ms;		/* FSK end to next ring/restore */
++	__s32 level_tenth_db;	/* FSK level, 0.1 dB steps (default -140) */
++	__u32 flags;		/* reserved, must be zero */
++};
++
+ #define EN75XX_VOICE_GET_INFO       _IOR(EN75XX_VOICE_IOC_MAGIC, 0x00, struct en75xx_voice_info)
+ #define EN75XX_VOICE_GET_STATE      _IOR(EN75XX_VOICE_IOC_MAGIC, 0x01, struct en75xx_voice_line_state)
+ #define EN75XX_VOICE_SET_RING       _IOW(EN75XX_VOICE_IOC_MAGIC, 0x02, struct en75xx_voice_ring)
+@@ -93,5 +142,6 @@
+ #define EN75XX_VOICE_SET_TONE       _IOW(EN75XX_VOICE_IOC_MAGIC, 0x06, struct en75xx_voice_tone)
+ /* 0 suspends automatic level control on this line, 1 resumes it. */
+ #define EN75XX_VOICE_SET_ALC        _IOW(EN75XX_VOICE_IOC_MAGIC, 0x07, __u32)
++#define EN75XX_VOICE_SEND_CID       _IOW(EN75XX_VOICE_IOC_MAGIC, 0x08, struct en75xx_voice_cid)
+ 
+ #endif /* _UAPI_LINUX_EN75XX_VOICE_H */
+diff -ruN en75xx-patch-base/src/en75xx_slic_dxs.c en75xx-patch-new/src/en75xx_slic_dxs.c
+--- a/src/en75xx_slic_dxs.c	2026-12-26 13:42:13.296000000 +0800
++++ b/src/en75xx_slic_dxs.c	2026-12-26 13:47:35.341000000 +0800
+@@ -8,6 +8,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/spi/spi.h>
++#include <linux/string.h>
+ #include <linux/workqueue.h>
+ #include <en75xx_voice.h>
+ #include <en75xx_dxs_kernel.h>
+@@ -135,28 +136,42 @@
+ 	return ret;
+ }
+ 
++static int dxs_cadence_set_locked(struct en75xx_dxs *dxs,
++				  struct en75xx_dxs_line *line,
++				  unsigned int on_ms, unsigned int off_ms)
++{
++	IFX_TAPI_RING_CADENCE_t cadence = {0};
++	unsigned int on, off, i;
++
++	/* TAPI cadence is in 50 ms units, with a maximum of 320 bits. */
++	if (on_ms > 16000 || off_ms > 16000)
++		return -ERANGE;
++	on = DIV_ROUND_UP(on_ms ? on_ms : 1000, 50);
++	off = DIV_ROUND_UP(off_ms ? off_ms : 4000, 50);
++	if (on > 320 || off > 320 || on + off > 320)
++		return -ERANGE;
++	cadence.nr = on + off;
++	for (i = 0; i < on; i++)
++		cadence.data[i / 8] |= BIT(7 - i % 8);
++	return dxs_ioctl(dxs, line->handle, IFX_TAPI_RING_CADENCE_HR_SET,
++			  &cadence);
++}
++
+ static int dxs_ring(void *priv, bool enable, unsigned int on_ms, unsigned int off_ms)
+ {
+ 	struct en75xx_dxs_line *line = priv;
+ 	struct en75xx_dxs *dxs = line->dxs;
+-	IFX_TAPI_RING_CADENCE_t cadence = {0};
+-	unsigned int on, off, i;
+ 	int ret = 0;
+ 
+-	/* TAPI cadence is in 50 ms units, with a maximum of 320 bits. */
+-	if (enable) {
+-		if (on_ms > 16000 || off_ms > 16000)
+-			return -ERANGE;
+-		on = DIV_ROUND_UP(on_ms ? on_ms : 1000, 50);
+-		off = DIV_ROUND_UP(off_ms ? off_ms : 4000, 50);
+-		if (on > 320 || off > 320 || on + off > 320)
+-			return -ERANGE;
+-		cadence.nr = on + off;
+-		for (i = 0; i < on; i++)
+-			cadence.data[i / 8] |= BIT(7 - i % 8);
+-	}
+ 	mutex_lock(&dxs->lock);
+-	if (enable && READ_ONCE(line->hook)) {
++	if (!enable) {
++		/* Also stops an active CID sequence started before ringing. */
++		ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_RING_STOP, NULL);
++		if (!ret)
++			line->ringing = false;
++		goto out;
++	}
++	if (READ_ONCE(line->hook)) {
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+@@ -166,13 +181,11 @@
+ 			goto out;
+ 		line->ringing = false;
+ 	}
+-	if (enable) {
+-		ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_RING_CADENCE_HR_SET, &cadence);
+-		if (!ret)
+-			ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_RING_START, NULL);
+-		if (!ret)
+-			line->ringing = true;
+-	}
++	ret = dxs_cadence_set_locked(dxs, line, on_ms, off_ms);
++	if (!ret)
++		ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_RING_START, NULL);
++	if (!ret)
++		line->ringing = true;
+ out:
+ 	mutex_unlock(&dxs->lock);
+ 	return ret;
+@@ -236,11 +249,233 @@
+ 	return ret;
+ }
+ 
++/* Build the MDMF/SDMF frame handed to the DXS/TAPI FSK engine. */
++static size_t dxs_cid_build_mdmf(const struct en75xx_voice_cid *cid,
++				 u8 *msg, size_t max)
++{
++	u8 params[96];
++	size_t plen = 0, nlen, namelen;
++	char dt[9];
++	unsigned int i, sum;
++
++	nlen = strnlen(cid->number, sizeof(cid->number));
++	namelen = strnlen(cid->name, sizeof(cid->name));
++	if (nlen > 20)
++		nlen = 20;
++	if (namelen > 30)
++		namelen = 30;
++
++	scnprintf(dt, sizeof(dt), "%02u%02u%02u%02u",
++		  cid->month, cid->day, cid->hour, cid->minute);
++	params[plen++] = 0x01;
++	params[plen++] = 0x08;
++	for (i = 0; i < 8; i++)
++		params[plen++] = dt[i];
++
++	if (!nlen) {
++		params[plen++] = 0x04;
++		params[plen++] = 0x01;
++		params[plen++] = 'O';
++	} else {
++		params[plen++] = 0x02;
++		params[plen++] = nlen;
++		memcpy(params + plen, cid->number, nlen);
++		plen += nlen;
++	}
++
++	if (!namelen) {
++		params[plen++] = 0x08;
++		params[plen++] = 0x01;
++		params[plen++] = 'O';
++	} else {
++		params[plen++] = 0x07;
++		params[plen++] = namelen;
++		memcpy(params + plen, cid->name, namelen);
++		plen += namelen;
++	}
++
++	if (plen > 255 || 3 + plen > max)
++		return 0;
++
++	msg[0] = 0x80;
++	msg[1] = (u8)plen;
++	memcpy(msg + 2, params, plen);
++	sum = 0x80 + plen;
++	for (i = 0; i < plen; i++)
++		sum += params[i];
++	msg[2 + plen] = (u8)(256 - (sum & 0xff));
++	return 3 + plen;
++}
++
++static size_t dxs_cid_build_sdmf(const struct en75xx_voice_cid *cid,
++				 u8 *msg, size_t max)
++{
++	char dt[9];
++	size_t nlen, dlen, i;
++	unsigned int sum;
++
++	nlen = strnlen(cid->number, sizeof(cid->number));
++	if (nlen > 20)
++		nlen = 20;
++	scnprintf(dt, sizeof(dt), "%02u%02u%02u%02u",
++		  cid->month, cid->day, cid->hour, cid->minute);
++	dlen = 8 + (nlen ? nlen : 1);
++	if (dlen > 255 || 3 + dlen > max)
++		return 0;
++
++	msg[0] = 0x04;
++	msg[1] = (u8)dlen;
++	memcpy(msg + 2, dt, 8);
++	if (nlen)
++		memcpy(msg + 10, cid->number, nlen);
++	else
++		msg[10] = 'O';
++	sum = 0x04 + dlen;
++	for (i = 0; i < dlen; i++)
++		sum += msg[2 + i];
++	msg[2 + dlen] = (u8)(256 - (sum & 0xff));
++	return 3 + dlen;
++}
++
++static int dxs_start_cid(void *priv, const struct en75xx_voice_cid *cid)
++{
++	struct en75xx_dxs_line *line = priv;
++	struct en75xx_dxs *dxs = line->dxs;
++	IFX_TAPI_CID_TIMING_t timing = {0};
++	IFX_TAPI_CID_FSK_CFG_t fsk = {0};
++	IFX_TAPI_CID_STD_TYPE_t stdcfg = {0};
++	IFX_TAPI_CID_CFG_t cfg = {0};
++	IFX_TAPI_CID_MSG_ELEMENT_t elem = {0};
++	IFX_TAPI_CID_MSG_t msg = {0};
++	IFX_TAPI_CID_ALERT_ETSI_t alert;
++	u8 raw[96];
++	size_t mlen;
++	int ret;
++
++	if (cid->reserved || cid->flags)
++		return -EINVAL;
++	if (cid->month < 1 || cid->month > 12 || cid->day < 1 ||
++	    cid->day > 31 || cid->hour > 23 || cid->minute > 59)
++		return -EINVAL;
++	if (cid->modulation > EN75XX_VOICE_CID_MOD_V23 ||
++	    cid->format > EN75XX_VOICE_CID_FMT_SDMF ||
++	    cid->alert > EN75XX_VOICE_CID_ALERT_RP_AS)
++		return -EINVAL;
++	if (cid->seizure_bits > 512 || (cid->seizure_bits & 1) ||
++	    cid->mark_bits > 512 || cid->tail_mark_bits > 256)
++		return -EINVAL;
++	if (cid->level_tenth_db < IFX_TAPI_CID_FSK_LEVEL_MIN ||
++	    cid->level_tenth_db > IFX_TAPI_CID_FSK_LEVEL_MAX)
++		return -EINVAL;
++	if (cid->alert != EN75XX_VOICE_CID_ALERT_AFTER_RING &&
++	    cid->modulation != EN75XX_VOICE_CID_MOD_V23)
++		return -EINVAL;
++
++	if (cid->format == EN75XX_VOICE_CID_FMT_SDMF)
++		mlen = dxs_cid_build_sdmf(cid, raw, sizeof(raw));
++	else
++		mlen = dxs_cid_build_mdmf(cid, raw, sizeof(raw));
++	if (!mlen)
++		return -EINVAL;
++
++	timing.beforeData = 300;
++	timing.dataOut2restoreTimeOnhook = cid->post_ms;
++	timing.dataOut2restoreTimeOffhook = 60;
++	timing.ack2dataOutTime = 55;
++	timing.cas2ackTime = 160;
++	timing.afterAckTimeout = 0;
++	timing.afterFirstRing = cid->after_ring_ms;
++	timing.afterRingPulse = cid->ring_wait_ms;
++	timing.afterDTASOnhook = cid->alert_gap_ms;
++	timing.afterLineReversal = cid->lr_silence_ms;
++	timing.afterOSI = 300;
++
++	fsk.levelTX = cid->level_tenth_db;
++	fsk.levelRX = -300;
++	fsk.seizureTX = cid->seizure_bits;
++	fsk.seizureRX = 200;
++	fsk.markTXOnhook = cid->mark_bits;
++	fsk.markTXOffhook = 80;
++	fsk.markRXOnhook = 150;
++	fsk.markRXOffhook = 50;
++	fsk.stopTXOnhook = cid->tail_mark_bits;
++	fsk.stopTXOffhook = 0;
++
++	cfg.dev = 0;
++	cfg.ch = 0;
++	if (cid->modulation == EN75XX_VOICE_CID_MOD_BELL202) {
++		cfg.nStandard = IFX_TAPI_CID_STD_TELCORDIA;
++		stdcfg.telcordia.pCIDTiming = &timing;
++		stdcfg.telcordia.pFSKConf = &fsk;
++		stdcfg.telcordia.OSIoffhook = 0;
++		stdcfg.telcordia.OSItime = 200;
++		stdcfg.telcordia.nSAStone = 0;
++		stdcfg.telcordia.beforeSAStime = 20;
++		stdcfg.telcordia.SAS2CAStime = 20;
++	} else {
++		cfg.nStandard = IFX_TAPI_CID_STD_ETSI_FSK;
++		switch (cid->alert) {
++		case EN75XX_VOICE_CID_ALERT_DTAS:
++			alert = IFX_TAPI_CID_ALERT_ETSI_DTAS;
++			break;
++		case EN75XX_VOICE_CID_ALERT_LR_DTAS:
++			alert = IFX_TAPI_CID_ALERT_ETSI_LRDTAS;
++			break;
++		case EN75XX_VOICE_CID_ALERT_RP_AS:
++			alert = IFX_TAPI_CID_ALERT_ETSI_RP;
++			break;
++		case EN75XX_VOICE_CID_ALERT_AFTER_RING:
++		default:
++			alert = IFX_TAPI_CID_ALERT_ETSI_FR;
++			break;
++		}
++		stdcfg.etsiFSK.pCIDTiming = &timing;
++		stdcfg.etsiFSK.pFSKConf = &fsk;
++		stdcfg.etsiFSK.nETSIAlertRing = alert;
++		stdcfg.etsiFSK.nETSIAlertNoRing = alert;
++		stdcfg.etsiFSK.ringPulseTime = cid->ring_pulse_ms;
++	}
++	cfg.cfg = &stdcfg;
++
++	elem.transparent.elementType = IFX_TAPI_CID_ST_TRANSPARENT;
++	elem.transparent.len = mlen;
++	elem.transparent.data = raw;
++	msg.dev = 0;
++	msg.ch = 0;
++	msg.txMode = IFX_TAPI_CID_HM_ONHOOK;
++	msg.messageType = IFX_TAPI_CID_MT_CSUP;
++	msg.nMsgElements = 1;
++	msg.message = &elem;
++
++	mutex_lock(&dxs->lock);
++	if (READ_ONCE(line->hook)) {
++		ret = -EBUSY;
++		goto out;
++	}
++	if (line->ringing) {
++		ret = -EBUSY;
++		goto out;
++	}
++	/* TAPI's FR alert needs the ring cadence before it starts ringing. */
++	ret = dxs_cadence_set_locked(dxs, line, 0, 0);
++	if (ret)
++		goto out;
++	ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_CID_CFG_SET, &cfg);
++	if (!ret)
++		ret = dxs_ioctl(dxs, line->handle, IFX_TAPI_CID_TX_SEQ_START, &msg);
++	if (!ret)
++		line->ringing = true;
++out:
++	mutex_unlock(&dxs->lock);
++	return ret;
++}
++
+ static const struct en75xx_voice_slic_ops dxs_slic_ops = {
+ 	.get_hook = dxs_hook,
+ 	.set_linefeed = dxs_feed,
+ 	.ring = dxs_ring,
+ 	.get_faults = dxs_faults,
++	.start_cid = dxs_start_cid,
+ };
+ 
+ static const struct en75xx_voice_slic_ops dxs_tone_slic_ops = {
+@@ -249,6 +484,7 @@
+ 	.ring = dxs_ring,
+ 	.get_faults = dxs_faults,
+ 	.set_tone = dxs_tone,
++	.start_cid = dxs_start_cid,
+ };
+ 
+ static void dxs_events(struct work_struct *work)
+diff -ruN en75xx-patch-base/src/en75xx_voice_core.c en75xx-patch-new/src/en75xx_voice_core.c
+--- a/src/en75xx_voice_core.c	2026-12-26 13:42:13.297000000 +0800
++++ b/src/en75xx_voice_core.c	2026-12-26 13:47:35.341000000 +0800
+@@ -183,6 +183,7 @@
+ 	struct en75xx_voice_info info = {};
+ 	struct en75xx_voice_ring ring;
+ 	struct en75xx_voice_tone tone;
++	struct en75xx_voice_cid cid;
+ 	struct en75xx_voice_stats stats = {};
+ 	u32 linefeed, alc, faults = 0;
+ 	int ret, event_seq;
+@@ -200,6 +201,8 @@
+ 			EN75XX_VOICE_CAP_LINEFEED;
+ 		if (line->slic_ops->set_tone)
+ 			info.capabilities |= EN75XX_VOICE_CAP_TONE;
++		if (line->slic_ops->start_cid)
++			info.capabilities |= EN75XX_VOICE_CAP_CID;
+ 		strscpy(info.slic, line->slic_name, sizeof(info.slic));
+ 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ?
+ 			-EFAULT : 0;
+@@ -255,6 +258,17 @@
+ 			line->tone_on = tone.freq1_hz || tone.freq2_hz;
+ 		mutex_unlock(&line->lock);
+ 		return ret;
++	case EN75XX_VOICE_SEND_CID:
++		if (copy_from_user(&cid, (void __user *)arg, sizeof(cid)))
++			return -EFAULT;
++		if (!line->slic_ops->start_cid)
++			return -EOPNOTSUPP;
++		mutex_lock(&line->lock);
++		ret = line->slic_ops->start_cid(line->slic_priv, &cid);
++		if (!ret)
++			line->ringing = true;
++		mutex_unlock(&line->lock);
++		return ret;
+ 	case EN75XX_VOICE_SET_ALC:
+ 		if (copy_from_user(&alc, (void __user *)arg, sizeof(alc)))
+ 			return -EFAULT;
+diff -ruN en75xx-patch-base/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/tapi/drv_tapi_linux_kioctl.c en75xx-patch-new/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/tapi/drv_tapi_linux_kioctl.c
+--- a/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/tapi/drv_tapi_linux_kioctl.c	2026-12-26 13:42:13.298000000 +0800
++++ b/vendor/maxlinear/drv_tapi_dxs-1.0.0.0/src/tapi/drv_tapi_linux_kioctl.c	2026-12-26 13:47:35.346000000 +0800
+@@ -18,6 +18,7 @@
+ 
+ #include "drv_tapi.h"
+ #include "drv_tapi_ioctl.h"
++#include "drv_tapi_cid.h"
+ #include <drv_tapi_kio.h>
+ #include <drv_tapi_osmap.h>
+ 
+@@ -183,12 +184,6 @@
+    inode = &((IFX_TAPI_Ch_KernRef_t *)handle)->inode;
+ 
+    switch (command) {
+-      case IFX_TAPI_CID_TX_SEQ_START:
+-         /*lint -fallthrough*/
+-      case IFX_TAPI_CID_TX_INFO_START:
+-         /*lint -fallthrough*/
+-      case IFX_TAPI_CID_CFG_SET:
+-         /*lint -fallthrough*/
+       case IFX_TAPI_EVENT_MULTI_ENABLE:
+          /*lint -fallthrough*/
+       case IFX_TAPI_EVENT_MULTI_DISABLE:
+@@ -213,8 +208,40 @@
+                               command, (IFX_ulong_t)arg, IFX_FALSE, &ctx);
+    if (IFX_SUCCESS == ret)
+    {
+-      IFX_boolean_t compatIoctl = IFX_FALSE;
+-      ret = TAPI_Ioctl(&ctx, &compatIoctl);
++      if (command == IFX_TAPI_CID_CFG_SET ||
++          command == IFX_TAPI_CID_TX_SEQ_START ||
++          command == IFX_TAPI_CID_TX_INFO_START) {
++         /*
++          * Kernel callers pass native kernel pointers. The "compat"
++          * entry points treat the nested CID structures as kernel
++          * memory instead of copying them from user space.
++          */
++         IFX_boolean_t compatIoctl = IFX_TRUE;
++
++         switch (command) {
++         case IFX_TAPI_CID_CFG_SET:
++            ret = TAPI_Phone_CID_SetConfig_Base(ctx.pTapiCh,
++                                                (const IFX_TAPI_CID_CFG_t *)arg,
++                                                &compatIoctl);
++            break;
++         case IFX_TAPI_CID_TX_SEQ_START:
++            ret = TAPI_Phone_CID_Seq_Tx_Base(ctx.pTapiCh,
++                                             (const IFX_TAPI_CID_MSG_t *)arg,
++                                             &compatIoctl);
++            break;
++         case IFX_TAPI_CID_TX_INFO_START:
++            ret = TAPI_Phone_CID_Info_Tx_Base(ctx.pTapiCh,
++                                              (const IFX_TAPI_CID_MSG_t *)arg,
++                                              &compatIoctl);
++            break;
++         default:
++            ret = IFX_ERROR;
++            break;
++         }
++      } else {
++         IFX_boolean_t compatIoctl = IFX_FALSE;
++         ret = TAPI_Ioctl(&ctx, &compatIoctl);
++      }
+    }
+ 
+    TAPI_ioctlContextPut((IFX_ulong_t)arg, &ctx);
